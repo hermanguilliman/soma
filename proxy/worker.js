@@ -1,13 +1,12 @@
 const UPSTREAMS = [
-  'https://de1.api.radio-browser.info',
-  'https://fi1.api.radio-browser.info',
-  'https://de2.api.radio-browser.info',
   'https://all.api.radio-browser.info',
+  'https://de2.api.radio-browser.info',
+  'https://fi1.api.radio-browser.info',
 ];
 const ALLOWED_PREFIX = '/json/';
 const ICY_PREFIX = '/icy';
 const CACHE_TTL = 300; // seconds
-const UPSTREAM_TIMEOUT = 6000; // ms
+const UPSTREAM_TIMEOUT = 3500; // ms
 const ICY_TIMEOUT = 6000; // ms
 const ICY_MAX_BYTES = 512 * 1024;
 const CONTACT = 'https://radio.guilliman.ru';

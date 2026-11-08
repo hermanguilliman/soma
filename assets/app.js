@@ -57,8 +57,8 @@ const RB_API_PROXY =
     window.location.port === "8787"
         ? window.location.origin
         : "https://radio-api.guilliman.ru";
-const RB_API_BUILTIN = [RB_API_OFFICIAL, RB_API_PROXY].filter(Boolean);
-const RB_API_MEMO_KEY = "soma.rb.endpoint.v3";
+const RB_API_BUILTIN = [RB_API_PROXY, RB_API_OFFICIAL].filter(Boolean);
+const RB_API_MEMO_KEY = "soma.rb.endpoint.v4";
 const RB_API_MEMO_TTL_MS = 12 * 60 * 60 * 1000;
 const RB_API_TIMEOUT = 10_000;
 const RB_API_PROBE_TIMEOUT = 3000;
