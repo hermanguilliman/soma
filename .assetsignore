@@ -9,5 +9,9 @@
 /functions
 node_modules
 .git
+.gitignore
+proxy
+wrangler.jsonc
+README.md
 .DS_Store
 .npmrc

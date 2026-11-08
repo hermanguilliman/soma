@@ -55,15 +55,17 @@ const ICY_INTERVAL = 30_000; // how often to re-read a stream's ICY title
 const RB_API_OFFICIAL = "https://all.api.radio-browser.info";
 const RB_API_PROXY = (() => {
     try {
-        return atob(
-            "aHR0cHM6Ly9yYWRpby1icm93c2VyLXByb3h5LmdlbnRsZW1hbnRsZW1hbi53b3JrZXJzLmRldg==",
-        );
+        const { origin, hostname, port } = window.location;
+        if (hostname === "radio.guilliman.ru" || port === "8787") {
+            return origin;
+        }
     } catch {
-        return "";
+        /* ignore */
     }
+    return "https://radio.guilliman.ru";
 })();
 const RB_API_BUILTIN = [RB_API_OFFICIAL, RB_API_PROXY].filter(Boolean);
-const RB_API_MEMO_KEY = "soma.rb.endpoint.v1";
+const RB_API_MEMO_KEY = "soma.rb.endpoint.v2";
 const RB_API_MEMO_TTL_MS = 12 * 60 * 60 * 1000;
 const RB_API_TIMEOUT = 10_000;
 const RB_API_PROBE_TIMEOUT = 3000;
