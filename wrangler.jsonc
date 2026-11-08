@@ -6,8 +6,10 @@
   "observability": {
     "enabled": true
   },
-  "assets": {
-    "directory": ".",
-    "binding": "ASSETS"
-  }
+  "routes": [
+    {
+      "pattern": "radio-api.guilliman.ru",
+      "custom_domain": true
+    }
+  ]
 }
