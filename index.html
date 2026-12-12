@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0b0b0d">
+  <meta name="theme-color" content="#09090b">
   <title>Слушать радио онлайн и скачать M3U8-плейлист (SomaFM и радио мира) — Guilliman's Radio</title>
   <meta name="description"
     content="Соберите актуальный M3U8-плейлист из 51 станций SomaFM или десятков тысяч станций со всего мира прямо в браузере: выбор качества (MP3 128, AAC 130, AAC+ 64), фильтры по жанру и стране, прямые ссылки на потоки и встроенный плеер.">
@@ -33,7 +33,9 @@
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet">
   <link rel="stylesheet" href="assets/styles.css">
 
   <!-- Загрузчик Рекламной сети Яндекса (РСЯ) -->
@@ -82,19 +84,20 @@
   </noscript>
   <!-- /Yandex.Metrika counter -->
 
-  <header class="topbar" style="display: flex; align-items: center; justify-content: space-between;">
+  <header class="topbar">
     <a class="brand" href="./">
       <span class="brand__eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="brand__name">Guilliman's <span class="brand__name-acc">Radio</span></span>
+      <span class="brand__badge">v2.0</span>
     </a>
-    <a href="https://guilliman.ru/" target="_blank" rel="noopener"
-      style="font-size: 0.8125rem; color: inherit; opacity: 0.65; text-decoration: none;">
-      Все проекты ↗
-    </a>
+    <nav class="topbar__nav" aria-label="Навигация">
+      <a class="topbar__link" href="https://guilliman.ru/" target="_blank" rel="noopener">Все проекты ↗</a>
+    </nav>
   </header>
 
   <main>
     <div class="pagehead">
+      <span class="pagehead__eyebrow">Online Player &amp; M3U8 Builder</span>
       <h1 id="pageTitle">Плейлист SomaFM</h1>
       <p class="stats" id="stats">
         <span><b id="statChannels">—</b>&nbsp;станций</span>
@@ -188,6 +191,7 @@
           <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         </svg>
         <input type="search" id="search" placeholder="Поиск: название, жанр, описание…" autocomplete="off">
+        <kbd class="search__kbd" aria-hidden="true">/</kbd>
       </div>
       <div class="rbonly" id="rbFilters" hidden>
         <select id="rbTag" aria-label="Жанр (тег)">
@@ -196,6 +200,14 @@
         <select id="rbCountry" aria-label="Страна">
           <option value="">Любая страна</option>
         </select>
+      </div>
+      <div class="view-switch" id="viewSwitch" role="group" aria-label="Вид списка">
+        <button type="button" data-view="list" aria-pressed="true" title="Таблица" aria-label="Вид таблицей">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" data-view="bento" aria-pressed="false" title="Карточки" aria-label="Вид карточками">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1" fill="currentColor"/><rect x="9" y="2" width="5" height="5" rx="1" fill="currentColor"/><rect x="2" y="9" width="5" height="5" rx="1" fill="currentColor"/><rect x="9" y="9" width="5" height="5" rx="1" fill="currentColor"/></svg>
+        </button>
       </div>
       <span class="count" id="count">—</span>
     </section>
@@ -234,7 +246,7 @@
     </div>
 
     <!-- Yandex.RTB R-A-20314153-1 -->
-    <div id="yandex_rtb_R-A-20314153-1" style="margin-top: 2rem;"></div>
+    <div id="yandex_rtb_R-A-20314153-1"></div>
     <script>
       window.yaContextCb.push(() => {
         Ya.Context.AdvManager.render({
@@ -245,17 +257,16 @@
     </script>
 
     <!-- Текстовый блок для поисковых систем (SEO) -->
-    <section class="seo-about" aria-label="О сервисе"
-      style="margin-top: 2.5rem; opacity: 0.78; font-size: 0.875rem; line-height: 1.6;">
-      <h2 style="font-size: 1rem; margin-bottom: 0.5rem;">Слушать интернет-радио онлайн и скачать M3U8-плейлист</h2>
-      <p style="margin-bottom: 0.75rem;">
+    <section class="seo-about" aria-label="О сервисе">
+      <h2>Слушать интернет-радио онлайн и скачать M3U8-плейлист</h2>
+      <p>
         <strong>Guilliman's Radio</strong> — бесплатный онлайн-плеер и конструктор актуальных M3U8-плейлистов прямо в
         браузере.
         Включайте прямое вещание радиостанций в один клик или скачивайте готовый плейлист с прямыми ссылками на
         аудиопотоки для
         прослушивания в любимых медиаплеерах (VLC, AIMP, Foobar2000, Winamp, IINA, Apple Music) и на Smart TV.
       </p>
-      <p style="margin-bottom: 0.75rem;">
+      <p>
         В разделе <strong>SomaFM</strong> доступны все 51 канал независимого радио из Сан-Франциско (Groove Salad,
         Drone Zone,
         Secret Agent, Lush, DEF CON Radio, Space Station Soma, Synphaera и др.) с выбором битрейта и кодека: MP3 128
@@ -266,6 +277,13 @@
         chillout, classical, news).
       </p>
     </section>
+
+    <div class="hotkeys-bar" aria-hidden="true">
+      <span class="hotkeys-bar__item"><kbd>/</kbd> поиск</span>
+      <span class="hotkeys-bar__item"><kbd>Space</kbd> плей / пауза</span>
+      <span class="hotkeys-bar__item"><kbd>←</kbd><kbd>→</kbd> станция</span>
+      <span class="hotkeys-bar__item"><kbd>Esc</kbd> сброс поиска</span>
+    </div>
   </main>
 
   <footer class="footer">
@@ -275,22 +293,20 @@
     </p>
 
     <!-- Перелинковка: навигация по остальным проектам экосистемы -->
-    <nav aria-label="Другие проекты Guilliman's Lab"
-      style="margin: 0.85rem 0; font-size: 0.8125rem; line-height: 1.7; opacity: 0.85;">
-      <span>Другие инструменты <a href="https://guilliman.ru/"
-          style="color: inherit; text-decoration: underline;">Guilliman's Lab</a>:</span>
-      <a href="https://blog.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">Блог</a> ·
-      <a href="https://input.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">Тест клавиатуры и
+    <nav class="footer__links" aria-label="Другие проекты Guilliman's Lab">
+      <span>Другие инструменты <a href="https://guilliman.ru/">Guilliman's Lab</a>:</span>
+      <a href="https://blog.guilliman.ru/" target="_blank" rel="noopener">Блог</a> ·
+      <a href="https://input.guilliman.ru/" target="_blank" rel="noopener">Тест клавиатуры и
         мыши</a> ·
-      <a href="https://stl.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">3D-просмотр STL</a> ·
-      <a href="https://password.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">Генератор
+      <a href="https://stl.guilliman.ru/" target="_blank" rel="noopener">3D-просмотр STL</a> ·
+      <a href="https://password.guilliman.ru/" target="_blank" rel="noopener">Генератор
         паролей</a> ·
-      <a href="https://md.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">HTML в Markdown</a> ·
-      <a href="https://keytag.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">Бирки для ключей</a>
+      <a href="https://md.guilliman.ru/" target="_blank" rel="noopener">HTML в Markdown</a> ·
+      <a href="https://keytag.guilliman.ru/" target="_blank" rel="noopener">Бирки для ключей</a>
       ·
-      <a href="https://tartan.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">Генератор
+      <a href="https://tartan.guilliman.ru/" target="_blank" rel="noopener">Генератор
         тартана</a> ·
-      <a href="https://walgen.guilliman.ru/" target="_blank" rel="noopener" style="color: inherit;">Генератор обоев</a>
+      <a href="https://walgen.guilliman.ru/" target="_blank" rel="noopener">Генератор обоев</a>
     </nav>
 
     <p>© 2026 Herman Guilliman</p>

@@ -68,6 +68,7 @@ const RB_FACET_LIMIT = 80;
 const RB_FACET_KEY = "soma.rb.facets.v1";
 const RB_FACET_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SOURCE_KEY = "soma.source";
+const VIEW_KEY = "soma.view";
 
 const SOURCES = {
     somafm: {
@@ -189,6 +190,8 @@ const el = {
     tablehead: $("tablehead"),
     count: $("count"),
     grid: $("grid"),
+    stations: document.querySelector(".stations"),
+    viewSwitch: $("viewSwitch"),
     emptyBox: $("emptyBox"),
     emptyTitle: $("emptyTitle"),
     emptyHint: $("emptyHint"),
@@ -1957,6 +1960,18 @@ function toast(message, isError = false) {
 
 /* ------------------------------------------------ events --- */
 
+function setView(view) {
+    const bento = view === "bento";
+    el.stations?.classList.toggle("is-bento", bento);
+    if (!el.viewSwitch) return;
+    for (const btn of el.viewSwitch.querySelectorAll("button[data-view]")) {
+        btn.setAttribute(
+            "aria-pressed",
+            String(btn.dataset.view === (bento ? "bento" : "list")),
+        );
+    }
+}
+
 function bindEvents() {
     el.kinds.addEventListener("change", (event) => {
         const input = event.target;
@@ -2009,6 +2024,14 @@ function bindEvents() {
     el.tablehead.addEventListener("click", (event) => {
         const btn = event.target.closest("button.th[data-sort]");
         if (btn) setSort(btn.dataset.sort);
+    });
+
+    el.viewSwitch?.addEventListener("click", (event) => {
+        const btn = event.target.closest("button[data-view]");
+        if (!btn) return;
+        const view = btn.dataset.view === "bento" ? "bento" : "list";
+        setView(view);
+        localStorage.setItem(VIEW_KEY, view);
     });
 
     el.limit.addEventListener("change", () => {
@@ -2155,6 +2178,49 @@ function bindEvents() {
         syncMuteUi();
     });
 
+    // global hotkeys — ignored while typing or while the station dialog is open
+    document.addEventListener("keydown", (event) => {
+        if (el.station.dialog.open) return;
+
+        if (
+            event.key === "Escape" &&
+            document.activeElement === el.search &&
+            el.search.value
+        ) {
+            el.search.value = "";
+            el.search.dispatchEvent(new Event("input", { bubbles: true }));
+            el.search.blur();
+            return;
+        }
+
+        const target = event.target;
+        const typing =
+            target instanceof HTMLElement &&
+            (target.matches("input, textarea, select") || target.isContentEditable);
+        if (typing || event.defaultPrevented) return;
+
+        if (event.key === "/") {
+            event.preventDefault();
+            el.search.focus();
+            el.search.select();
+            return;
+        }
+
+        // keep native activation of buttons/links/role=button cards working
+        if (event.code === "Space") {
+            if (target instanceof Element && target.closest("button, a, [role='button']"))
+                return;
+            event.preventDefault();
+            togglePlayback();
+        } else if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            step(-1);
+        } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            step(1);
+        }
+    });
+
     window.addEventListener("popstate", () => {
         readUrlState();
         applySourceChrome();
@@ -2214,6 +2280,7 @@ function init() {
     loadCache();
     loadFavorites();
     bindEvents();
+    setView(localStorage.getItem(VIEW_KEY) === "bento" ? "bento" : "list");
     applySourceChrome();
     updateDocumentTitle();
     updateStats();
