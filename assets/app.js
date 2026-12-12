@@ -159,7 +159,8 @@ const state = {
     rbLimit: 60,
     currentId: null,
     playing: false,
-    now: null, // { current, recent }
+    now: null, // { current, recent, recentList }
+    playId: null, // ?play=<id> handled once the first list arrives
 };
 
 /* -------------------------------------------------- dom --- */
@@ -192,6 +193,43 @@ const el = {
     grid: $("grid"),
     stations: document.querySelector(".stations"),
     viewSwitch: $("viewSwitch"),
+    vibes: $("vibes"),
+    randomStation: $("randomStation"),
+    deck: {
+        root: $("deck"),
+        logo: $("deckLogo"),
+        fallback: $("deckFallback"),
+        status: $("deckStatus"),
+        title: $("deckTitle"),
+        desc: $("deckDesc"),
+        format: $("deckFormat"),
+        track: $("deckTrack"),
+        find: $("deckFind"),
+        recent: $("deckRecent"),
+        scope: $("deckScope"),
+        zen: $("deckZen"),
+    },
+    zen: {
+        root: $("zenView"),
+        logo: $("zenLogo"),
+        fallback: $("zenFallback"),
+        status: $("zenStatus"),
+        title: $("zenTitle"),
+        track: $("zenTrack"),
+        scope: $("zenScope"),
+        time: $("zenTime"),
+        clock: $("zenClock"),
+        prev: $("zenPrev"),
+        toggle: $("zenToggle"),
+        next: $("zenNext"),
+        fav: $("zenFav"),
+        exit: $("zenExit"),
+    },
+    sleep: {
+        btn: $("sleepBtn"),
+        label: $("sleepLabel"),
+    },
+    zenBtn: $("zenBtn"),
     emptyBox: $("emptyBox"),
     emptyTitle: $("emptyTitle"),
     emptyHint: $("emptyHint"),
@@ -230,6 +268,9 @@ const el = {
 
 /** Consecutive playback failures — used to stop the quality-fallback loop. */
 let failedAttempts = 0;
+
+/** When the current station started, for the Zen "on air" counter. */
+let liveSince = 0;
 
 /** Monotonic id for radio-browser requests — drops stale out-of-order responses. */
 let rbRequestSeq = 0;
@@ -339,6 +380,9 @@ function readUrlState() {
     const q = params.get("q");
     state.query = q ?? "";
     if (el.search) el.search.value = state.query;
+
+    const play = params.get("play");
+    state.playId = play ? play.trim() : null;
 }
 
 /** Update document.title to reflect either live playback or the current SEO view. */
@@ -1201,6 +1245,20 @@ function render() {
     updateButtons(list.length);
     syncStatus();
     paintSortHeaders();
+    syncVibes();
+    if (state.playId && !state.loading) void applyPlayParam();
+}
+
+/** Highlight the quick-genre chip that matches the active filter. */
+function syncVibes() {
+    if (!el.vibes) return;
+    const active =
+        state.source === "radiobrowser"
+            ? state.rbTag.trim().toLowerCase()
+            : state.query.trim().toLowerCase();
+    for (const chip of el.vibes.querySelectorAll("button[data-tag]")) {
+        chip.setAttribute("aria-pressed", String(chip.dataset.tag === active));
+    }
 }
 
 /** Keep rows of the table header in sync with the active column sort. */
@@ -1259,6 +1317,7 @@ function applySourceChrome() {
     updateStats();
     updateButtons();
     updatePlayerFormat();
+    syncVibes();
 }
 
 function selectSource(source) {
@@ -1375,6 +1434,16 @@ async function copyText(text, okMessage) {
         toast(ok ? okMessage : "Копирование не поддерживается браузером", !ok);
         return ok;
     }
+}
+
+/** Copy the track line from any of the three places it is shown. */
+function copyCurrentTrack(okMessage) {
+    const text = currentTrackText();
+    if (!text) {
+        toast("Трек пока неизвестен", true);
+        return;
+    }
+    void copyText(text, okMessage);
 }
 
 let stationDetailsId = null;
@@ -1598,6 +1667,8 @@ async function playChannel(id) {
 
     state.currentId = id;
     state.now = null;
+    liveSince = Date.now();
+    paintDeckRecent([]);
     failedAttempts = 0;
     paintPlayerStation(channel);
     updatePlayButtons();
@@ -1668,6 +1739,9 @@ function updatePlayerFormat() {
         : state.source === "somafm"
           ? KINDS[state.kind].short
           : "—";
+    if (el.deck.format) {
+        el.deck.format.textContent = channel ? channelFormat(channel) : "—";
+    }
 }
 
 function paintPlayerStation(channel) {
@@ -1682,13 +1756,83 @@ function paintPlayerStation(channel) {
             el.player.fallback.hidden = false;
         };
     }
+    paintDeckStation(channel);
+    paintZenStation(channel);
     updatePlayerFormat();
     updateMediaSession(channel);
     updateDocumentTitle();
 }
 
+/** Fill the Active Tuner Deck with the selected station. */
+function paintDeckStation(channel) {
+    if (!el.deck.root) return;
+    el.deck.root.hidden = !channel;
+    if (!channel) return;
+
+    el.deck.title.textContent = channel.title;
+    el.deck.desc.textContent = channel.description || channel.genre || "—";
+    el.deck.format.textContent = channelFormat(channel);
+    paintCover(el.deck.logo, el.deck.fallback, channel);
+    updateDeckFind(channel);
+}
+
+/** Mirror the selected station into the fullscreen Zen view. */
+function paintZenStation(channel) {
+    if (!el.zen.root || !channel) return;
+    el.zen.title.textContent = channel.title;
+    paintCover(el.zen.logo, el.zen.fallback, channel);
+}
+
+/** Shared cover-image fallback for the deck and the Zen view. */
+function paintCover(img, fallback, channel) {
+    if (!img || !fallback) return;
+    if (channel.image) {
+        img.hidden = false;
+        fallback.hidden = true;
+        img.src = channel.image;
+        img.alt = "";
+        img.onerror = () => {
+            img.hidden = true;
+            fallback.hidden = false;
+        };
+    } else {
+        img.hidden = true;
+        fallback.hidden = false;
+    }
+}
+
+/** Point the deck's "Найти" button at the current station or track. */
+function updateDeckFind(channel) {
+    if (!el.deck.find) return;
+    const query = currentTrackText() || channel?.title || "";
+    el.deck.find.href = `https://music.youtube.com/search?q=${encodeURIComponent(query)}`;
+}
+
+/** Show the last few SomaFM tracks under the current one. */
+function paintDeckRecent(list = []) {
+    if (!el.deck.recent) return;
+    el.deck.recent.replaceChildren(
+        ...list.slice(0, 3).map((song) => {
+            const item = document.createElement("li");
+            item.textContent = `${song.artist} — ${song.title}`;
+            return item;
+        }),
+    );
+}
+
 function setPlayerNow(text) {
     el.player.now.textContent = text;
+    const track = currentTrackText();
+    el.player.now.classList.toggle("is-copyable", Boolean(track));
+    if (el.deck.track) {
+        el.deck.track.textContent = text || "—";
+        el.deck.track.classList.toggle("is-empty", !track);
+    }
+    if (el.zen.track) {
+        el.zen.track.textContent = text || "—";
+        el.zen.track.classList.toggle("is-empty", !track);
+    }
+    updateDeckFind(byId(state.currentId));
 }
 
 /** Keep the player's star in sync with the current station's favorite state. */
@@ -1697,13 +1841,15 @@ function syncPlayerFav() {
     const favBtn = el.player.fav;
     favBtn.disabled = !channel;
     const isFav = Boolean(channel) && isFavorite(channel.id);
+    const label = channel
+        ? `${isFav ? "Убрать из любимого" : "Добавить в любимое"}: ${channel.title}`
+        : "Добавить в любимое";
     favBtn.setAttribute("aria-pressed", String(isFav));
-    favBtn.setAttribute(
-        "aria-label",
-        channel
-            ? `${isFav ? "Убрать из любимого" : "Добавить в любимое"}: ${channel.title}`
-            : "Добавить в любимое",
-    );
+    favBtn.setAttribute("aria-label", label);
+
+    el.zen.fav.disabled = !channel;
+    el.zen.fav.setAttribute("aria-pressed", String(isFav));
+    el.zen.fav.setAttribute("aria-label", label);
 }
 
 function updatePlayButtons() {
@@ -1716,8 +1862,19 @@ function updatePlayButtons() {
         "aria-label",
         state.playing ? "Пауза" : "Воспроизвести",
     );
+    el.zen.toggle.disabled = !hasSource;
+    el.zen.prev.disabled = !hasSource;
+    el.zen.next.disabled = !hasSource;
+    el.zen.toggle.setAttribute(
+        "aria-label",
+        state.playing ? "Пауза" : "Воспроизвести",
+    );
+    if (el.deck.root) el.deck.root.hidden = !hasSource;
     syncPlayerFav();
     updateDocumentTitle();
+
+    if (state.playing) startScope();
+    else stopScope();
 
     for (const card of el.grid.querySelectorAll(".card")) {
         const current = card.dataset.id === state.currentId;
@@ -1836,15 +1993,16 @@ function refreshNowPlaying() {
             if (!songs.length || state.currentId !== channel.id) return;
             const current = songs[0];
             const recent = songs[1];
-            state.now = { current, recent };
+            const recentList = songs.slice(1, 4);
+            state.now = { current, recent, recentList };
             setPlayerNow(`${current.artist} — ${current.title}`);
+            paintDeckRecent(recentList);
             updateMediaSession(channel);
             updateDocumentTitle();
             const card = el.grid.querySelector(
                 `[data-id="${CSS.escape(channel.id)}"] .card__now`,
             );
-            if (card)
-                card.textContent = esc(`${current.artist} — ${current.title}`);
+            if (card) card.textContent = `${current.artist} — ${current.title}`;
         })
         .catch(() => {
             /* offline / rate limited — keep the last known track */
@@ -1956,6 +2114,250 @@ function toast(message, isError = false) {
             el.toast.hidden = true;
         }, 250);
     }, 3200);
+}
+
+/* ------------------------------------------ tuner extras --- */
+
+const SCOPE_BARS = 18;
+const scopePeaks = new Map();
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+let scopeFrameId = 0;
+
+function peaksFor(canvas) {
+    if (!scopePeaks.has(canvas)) {
+        scopePeaks.set(canvas, new Array(SCOPE_BARS).fill(0));
+    }
+    return scopePeaks.get(canvas);
+}
+
+/** Decorative OLED spectrum: 18 lime bars with falling peak-hold caps. */
+function drawScope(canvas, time) {
+    if (!canvas || typeof canvas.getContext !== "function") return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const gap = w > 300 ? 3 : 2;
+    const barW = (w - gap * (SCOPE_BARS - 1)) / SCOPE_BARS;
+    const peaks = peaksFor(canvas);
+    const animate = state.playing && !reduceMotion.matches;
+
+    for (let i = 0; i < SCOPE_BARS; i += 1) {
+        let frac;
+        if (animate) {
+            const wave =
+                Math.sin(time / 210 + i * 0.62) * 0.5 +
+                Math.sin(time / 83 + i * 1.37) * 0.3 +
+                0.55;
+            frac = Math.max(0.08, Math.min(1, wave));
+        } else {
+            frac = state.playing ? 0.5 : 0.08;
+        }
+        const barH = Math.max(2, frac * (h - 4));
+        peaks[i] = animate
+            ? Math.max(barH, peaks[i] - Math.max(0.4, h * 0.012))
+            : barH;
+
+        const x = i * (barW + gap);
+        ctx.fillStyle = "#c9f24b";
+        ctx.fillRect(x, h - 1 - barH, barW, barH);
+        ctx.fillStyle = "rgba(201, 242, 75, .55)";
+        ctx.fillRect(x, Math.max(0, h - 1 - peaks[i] - 2), barW, 1.5);
+    }
+}
+
+function scopeFrame(time) {
+    scopeFrameId = 0;
+    if (el.deck.root && !el.deck.root.hidden) drawScope(el.deck.scope, time);
+    if (el.zen.root && !el.zen.root.hidden) drawScope(el.zen.scope, time);
+    if (state.playing && !reduceMotion.matches) {
+        scopeFrameId = requestAnimationFrame(scopeFrame);
+    }
+}
+
+function startScope() {
+    if (scopeFrameId) return;
+    if (reduceMotion.matches) {
+        if (el.deck.root && !el.deck.root.hidden)
+            drawScope(el.deck.scope, 0);
+        if (el.zen.root && !el.zen.root.hidden) drawScope(el.zen.scope, 0);
+        return;
+    }
+    scopeFrameId = requestAnimationFrame(scopeFrame);
+}
+
+function stopScope() {
+    if (scopeFrameId) cancelAnimationFrame(scopeFrameId);
+    scopeFrameId = 0;
+    if (el.deck.scope) drawScope(el.deck.scope, 0);
+    if (el.zen.scope) drawScope(el.zen.scope, 0);
+}
+
+const STREAM_LABELS = { live: "ON AIR", buffering: "SYNCING", idle: "PAUSED" };
+
+/** Mirror the audio element's state into body + deck status badges. */
+function setStreamState(value) {
+    const next = STREAM_LABELS[value] ? value : "idle";
+    document.body.dataset.stream = next;
+    if (el.deck.root) el.deck.root.dataset.stream = next;
+    if (el.deck.status) el.deck.status.textContent = STREAM_LABELS[next];
+    if (el.zen.status) el.zen.status.textContent = STREAM_LABELS[next];
+}
+
+/* sleep timer — off → 15 → 30 → 60 → off */
+const SLEEP_STEPS = [0, 15, 30, 60];
+let sleepMinutes = 0;
+let sleepDeadline = 0;
+let sleepTicker = 0;
+let sleepBaseVolume = 1;
+let sleepBaseMuted = false;
+
+const sleepText = (ms) => {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+};
+
+function setSleep(minutes) {
+    clearInterval(sleepTicker);
+    sleepTicker = 0;
+    sleepMinutes = minutes;
+
+    if (el.sleep.btn) {
+        el.sleep.btn.classList.toggle("is-active", minutes > 0);
+        el.sleep.label.hidden = minutes === 0;
+        el.sleep.btn.setAttribute(
+            "aria-label",
+            minutes ? `Таймер сна: ${minutes} мин` : "Таймер сна: выключен",
+        );
+    }
+    if (!minutes) return;
+
+    sleepDeadline = Date.now() + minutes * 60_000;
+    sleepBaseVolume = el.audio.volume;
+    sleepBaseMuted = el.audio.muted;
+    tickSleep();
+    sleepTicker = setInterval(tickSleep, 1000);
+}
+
+function tickSleep() {
+    if (!sleepMinutes) return;
+    const left = sleepDeadline - Date.now();
+    if (left <= 0) {
+        el.audio.pause();
+        el.audio.volume = sleepBaseVolume;
+        el.audio.muted = sleepBaseMuted;
+        el.player.volume.value = String(Math.round(sleepBaseVolume * 100));
+        syncMuteUi();
+        setSleep(0);
+        toast("Таймер сна завершён");
+        return;
+    }
+    if (el.sleep.label) el.sleep.label.textContent = sleepText(left);
+    // fade the last 10 seconds down to silence before pausing
+    if (left <= 10_000) el.audio.volume = sleepBaseVolume * (left / 10_000);
+}
+
+/* random wave */
+let scanTicker = 0;
+
+function randomStation() {
+    const visible = visibleChannels();
+    const list = visible.length >= 2 ? visible : currentList();
+    if (!list.length) return;
+
+    let pick = list[Math.floor(Math.random() * list.length)];
+    if (list.length > 1 && pick.id === state.currentId) {
+        pick = list[(list.indexOf(pick) + 1) % list.length];
+    }
+
+    clearInterval(scanTicker);
+    document.body.classList.add("is-scanning");
+    let ticks = 0;
+    scanTicker = setInterval(() => {
+        setPlayerNow(`SCAN ${(87.5 + Math.random() * 20.5).toFixed(1)} MHz`);
+        if (++ticks >= 6) {
+            clearInterval(scanTicker);
+            scanTicker = 0;
+            document.body.classList.remove("is-scanning");
+            void playChannel(pick.id);
+        }
+    }, 40);
+}
+
+/* fullscreen zen receiver */
+let zenTicker = 0;
+let zenReturnFocus = null;
+
+function setZen(on) {
+    const open = Boolean(on);
+    const isOpen = document.body.classList.contains("is-zen");
+    if (open === isOpen) {
+        if (open) el.zen.exit.focus();
+        return;
+    }
+
+    document.body.classList.toggle("is-zen", open);
+    el.zen.root.hidden = !open;
+    // keep keyboard focus and screen readers out of the page under the overlay
+    for (const node of document.querySelectorAll(".topbar, main, .player, .footer")) {
+        node.inert = open;
+    }
+    el.deck.zen.setAttribute("aria-pressed", String(open));
+    el.zenBtn.setAttribute("aria-pressed", String(open));
+    clearInterval(zenTicker);
+    zenTicker = 0;
+
+    if (!open) {
+        if (zenReturnFocus?.isConnected) zenReturnFocus.focus();
+        zenReturnFocus = null;
+        return;
+    }
+
+    zenReturnFocus =
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+            ? document.activeElement
+            : el.zenBtn;
+    updateZenClock();
+    zenTicker = setInterval(updateZenClock, 1000);
+    startScope();
+    el.zen.exit.focus();
+}
+
+function updateZenClock() {
+    if (el.zen.clock) {
+        el.zen.clock.textContent = new Date().toLocaleTimeString("ru-RU", {
+            hour: "2-digit",
+            minute: "2-digit",
+        });
+    }
+    if (!el.zen.time) return;
+    const total = liveSince
+        ? Math.max(0, Math.floor((Date.now() - liveSince) / 1000))
+        : 0;
+    el.zen.time.textContent = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** ?play=<id> — preselect the station once its list has rendered. */
+async function applyPlayParam() {
+    const id = state.playId;
+    if (!id) return;
+    if (!byId(id)) return;
+    state.playId = null;
+
+    await playChannel(id);
+    const card = el.grid.querySelector(
+        `.card[data-id="${CSS.escape(id)}"]`,
+    );
+    if (!card) return;
+    card.scrollIntoView({
+        block: "center",
+        behavior: reduceMotion.matches ? "auto" : "smooth",
+    });
+    card.classList.add("is-flash");
+    setTimeout(() => card.classList.remove("is-flash"), 1500);
 }
 
 /* ------------------------------------------------ events --- */
@@ -2090,6 +2492,61 @@ function bindEvents() {
         if (state.currentId) toggleFavorite(state.currentId);
     });
 
+    // copy the current track from the player, the deck or the Zen view
+    el.player.now.addEventListener("click", () =>
+        copyCurrentTrack("Название трека скопировано"),
+    );
+    el.deck.track.addEventListener("click", () =>
+        copyCurrentTrack("Трек скопирован"),
+    );
+    el.zen.track.addEventListener("click", () =>
+        copyCurrentTrack("Трек скопирован"),
+    );
+
+    // random station + genre chips
+    el.randomStation.addEventListener("click", randomStation);
+    el.vibes.addEventListener("click", (event) => {
+        const chip = event.target.closest("button[data-tag]");
+        if (!chip) return;
+        const tag = chip.dataset.tag;
+        if (state.source === "radiobrowser") {
+            const next = state.rbTag === tag ? "" : tag;
+            state.rbTag = next;
+            if (next && ![...el.rbTag.options].some((o) => o.value === next)) {
+                el.rbTag.add(new Option(next, next));
+            }
+            el.rbTag.value = next;
+            syncUrlAndTitle();
+            void loadRb();
+            return;
+        }
+        const next = state.query.trim().toLowerCase() === tag ? "" : tag;
+        el.search.value = next;
+        state.query = next;
+        syncUrlAndTitle(true);
+        render();
+        updatePlayButtons();
+    });
+
+    // sleep timer cycle: off → 15 → 30 → 60 → off
+    el.sleep.btn.addEventListener("click", () => {
+        const index = SLEEP_STEPS.indexOf(sleepMinutes);
+        setSleep(SLEEP_STEPS[(index + 1) % SLEEP_STEPS.length]);
+    });
+
+    // Zen receiver
+    el.zenBtn.addEventListener("click", () => setZen(true));
+    el.deck.zen.addEventListener("click", () =>
+        setZen(!document.body.classList.contains("is-zen")),
+    );
+    el.zen.exit.addEventListener("click", () => setZen(false));
+    el.zen.prev.addEventListener("click", () => step(-1));
+    el.zen.next.addEventListener("click", () => step(1));
+    el.zen.toggle.addEventListener("click", togglePlayback);
+    el.zen.fav.addEventListener("click", () => {
+        if (state.currentId) toggleFavorite(state.currentId);
+    });
+
     // station detail dialog
     el.station.close.addEventListener("click", closeStationDetails);
     el.station.dialog.addEventListener("click", (event) => {
@@ -2120,19 +2577,25 @@ function bindEvents() {
         updatePlayButtons();
         refreshNowPlaying();
     });
+    el.audio.addEventListener("waiting", () => setStreamState("buffering"));
+    el.audio.addEventListener("loadstart", () => setStreamState("buffering"));
     el.audio.addEventListener("playing", () => {
         failedAttempts = 0;
         state.playing = true;
+        setStreamState("live");
         updatePlayButtons();
     });
     el.audio.addEventListener("pause", () => {
         state.playing = false;
+        setStreamState("idle");
         updatePlayButtons();
         clearTimeout(nowPlayingTimer);
     });
+    el.audio.addEventListener("ended", () => setStreamState("idle"));
     el.audio.addEventListener("error", () => {
         if (!el.audio.currentSrc) return;
         state.playing = false;
+        setStreamState("idle");
         updatePlayButtons();
 
         const channel = byId(state.currentId);
@@ -2182,6 +2645,18 @@ function bindEvents() {
     document.addEventListener("keydown", (event) => {
         if (el.station.dialog.open) return;
 
+        // Esc / Z close the Zen receiver before anything else
+        if (document.body.classList.contains("is-zen")) {
+            if (event.key === "Escape" || event.key.toLowerCase() === "z") {
+                event.preventDefault();
+                setZen(false);
+                return;
+            }
+            // don't let "/" or other shortcuts reach the inert page behind
+            if (event.code !== "Space" && event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+                return;
+        }
+
         if (
             event.key === "Escape" &&
             document.activeElement === el.search &&
@@ -2203,6 +2678,17 @@ function bindEvents() {
             event.preventDefault();
             el.search.focus();
             el.search.select();
+            return;
+        }
+
+        if (event.key.toLowerCase() === "z") {
+            event.preventDefault();
+            setZen(true);
+            return;
+        }
+        if (event.key.toLowerCase() === "r") {
+            event.preventDefault();
+            randomStation();
             return;
         }
 
@@ -2281,6 +2767,7 @@ function init() {
     loadFavorites();
     bindEvents();
     setView(localStorage.getItem(VIEW_KEY) === "bento" ? "bento" : "list");
+    setStreamState("idle");
     applySourceChrome();
     updateDocumentTitle();
     updateStats();
