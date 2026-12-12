@@ -1,10 +1,11 @@
 /* ============================================================
-   Guilliman's Radio (radio.guilliman.ru) — client-side playlist builder.
+   Guilliman's Radio (radio.guilliman.ru) — client-side receiver & playlist builder.
    Sources:
      1. SomaFM — fetch channels.xml, pick stream quality (mp3 / aac / aacp),
         resolve every .pls into a direct stream URL.
      2. Всё радио — query the world radio catalogue for ready-made streams.
-   Renders an M3U8 playlist (BOM + EXTINF).
+   Features: M3U8 export, active tuner deck, recent track history, OLED scope,
+   random tune, vibe filters, sleep timer with fade-out, Zen receiver mode.
    ============================================================ */
 
 "use strict";
@@ -48,7 +49,8 @@ const VOLUME_KEY = "soma.volume";
 const FAVORITES_KEY = "soma.favorites.v1";
 const CONCURRENCY = 6;
 const NOW_PLAYING_INTERVAL = 20_000;
-const ICY_INTERVAL = 30_000; // how often to re-read a stream's ICY title
+const ICY_INTERVAL = 30_000;
+const SLEEP_STEPS = [0, 15, 30, 60];
 
 /* --------------------------------------- radio-browser.info --- */
 
@@ -152,15 +154,19 @@ const state = {
     query: "",
     sort: { key: "listeners", dir: "desc" },
     limit: 0,
-    rb: { stations: [], key: "", facets: false, api: "" }, // radio-browser result cache
-    favorites: [], // saved station snapshots (both sources)
+    rb: { stations: [], key: "", facets: false, api: "" },
+    favorites: [],
     rbTag: "",
     rbCountry: "",
     rbLimit: 60,
     currentId: null,
     playing: false,
-    now: null, // { current, recent, recentList }
-    playId: null, // ?play=<id> handled once the first list arrives
+    streamStatus: "idle", // idle | buffering | live | paused
+    now: null, // { current, recent } or { icy }
+    airSeconds: 0,
+    userVolume: 0.8,
+    sleepTotalMin: 0,
+    sleepRemaining: 0,
 };
 
 /* -------------------------------------------------- dom --- */
@@ -188,48 +194,12 @@ const el = {
     downloadLabel: $("downloadLabel"),
     copy: $("copy"),
     search: $("search"),
+    vibes: $("vibes"),
     tablehead: $("tablehead"),
     count: $("count"),
     grid: $("grid"),
     stations: document.querySelector(".stations"),
     viewSwitch: $("viewSwitch"),
-    vibes: $("vibes"),
-    randomStation: $("randomStation"),
-    deck: {
-        root: $("deck"),
-        logo: $("deckLogo"),
-        fallback: $("deckFallback"),
-        status: $("deckStatus"),
-        title: $("deckTitle"),
-        desc: $("deckDesc"),
-        format: $("deckFormat"),
-        track: $("deckTrack"),
-        find: $("deckFind"),
-        recent: $("deckRecent"),
-        scope: $("deckScope"),
-        zen: $("deckZen"),
-    },
-    zen: {
-        root: $("zenView"),
-        logo: $("zenLogo"),
-        fallback: $("zenFallback"),
-        status: $("zenStatus"),
-        title: $("zenTitle"),
-        track: $("zenTrack"),
-        scope: $("zenScope"),
-        time: $("zenTime"),
-        clock: $("zenClock"),
-        prev: $("zenPrev"),
-        toggle: $("zenToggle"),
-        next: $("zenNext"),
-        fav: $("zenFav"),
-        exit: $("zenExit"),
-    },
-    sleep: {
-        btn: $("sleepBtn"),
-        label: $("sleepLabel"),
-    },
-    zenBtn: $("zenBtn"),
     emptyBox: $("emptyBox"),
     emptyTitle: $("emptyTitle"),
     emptyHint: $("emptyHint"),
@@ -238,6 +208,25 @@ const el = {
     retry: $("retry"),
     toast: $("toast"),
     audio: $("audio"),
+    deck: {
+        root: $("deck"),
+        logo: $("deckLogo"),
+        fallback: $("deckFallback"),
+        status: $("deckStatus"),
+        format: $("deckFormat"),
+        timer: $("deckTimer"),
+        title: $("deckTitle"),
+        desc: $("deckDesc"),
+        trackRow: $("deckTrackRow"),
+        track: $("deckTrack"),
+        trackText: $("deckTrackText"),
+        find: $("deckFind"),
+        recent: $("deckRecent"),
+        scope: $("deckScope"),
+        random: $("deckRandom"),
+        share: $("deckShare"),
+        zen: $("deckZen"),
+    },
     station: {
         dialog: $("stationDialog"),
         title: $("detailTitle"),
@@ -248,6 +237,7 @@ const el = {
         play: $("detailPlay"),
         fav: $("detailFav"),
         copy: $("detailCopy"),
+        share: $("detailShare"),
         homepage: $("detailHomepage"),
         close: $("detailClose"),
     },
@@ -263,19 +253,39 @@ const el = {
         volume: $("volume"),
         format: $("playerFormat"),
         fav: $("playerFav"),
+        sleepBtn: $("sleepBtn"),
+        sleepLabel: $("sleepLabel"),
+        zen: $("playerZen"),
+    },
+    zen: {
+        dialog: $("zenDialog"),
+        close: $("zenClose"),
+        status: $("zenStatus"),
+        format: $("zenFormat"),
+        timer: $("zenTimer"),
+        clock: $("zenClock"),
+        logo: $("zenLogo"),
+        fallback: $("zenFallback"),
+        title: $("zenTitle"),
+        desc: $("zenDesc"),
+        track: $("zenTrack"),
+        scope: $("zenScope"),
+        random: $("zenRandom"),
+        prev: $("zenPrev"),
+        toggle: $("zenToggle"),
+        next: $("zenNext"),
+        fav: $("zenFav"),
     },
 };
 
-/** Consecutive playback failures — used to stop the quality-fallback loop. */
 let failedAttempts = 0;
-
-/** When the current station started, for the Zen "on air" counter. */
-let liveSince = 0;
-
-/** Monotonic id for radio-browser requests — drops stale out-of-order responses. */
 let rbRequestSeq = 0;
+let pendingPlayId = "";
+let activeSessionId = null;
+let tuningTimer = 0;
 
 /* ------------------------------------------------ helpers --- */
+
 const esc = (value) =>
     String(value ?? "").replace(
         /[&<>"']/g,
@@ -296,8 +306,9 @@ const cleanTitle = (title, maxLen = 200) =>
         .slice(0, maxLen);
 
 const streamKey = (kind, pls) => `${kind}|${pls}`;
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const reducedMotion = () =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function debounce(fn, ms) {
     let timer = 0;
@@ -307,7 +318,6 @@ function debounce(fn, ms) {
     };
 }
 
-/** Russian plural form: 1 станция / 2 станции / 5 станций */
 function plural(n, one, few, many) {
     const mod10 = n % 10;
     const mod100 = n % 100;
@@ -317,17 +327,23 @@ function plural(n, one, few, many) {
 }
 
 const stationsWord = (n) => plural(n, "станция", "станции", "станций");
-
 const fmtNum = (n) => new Intl.NumberFormat("ru-RU").format(Number(n) || 0);
 
-/** Keep the station card readable and concise: a few rows as <dl>. */
+function fmtDuration(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (v) => String(v).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+}
+
 const detailRow = (label, value) => `
   <div class="station-detail__row">
     <dt>${esc(label)}</dt>
     <dd>${value}</dd>
   </div>`;
 
-/** "2024-01-20 08:00:00" (UTC, catalogue format) → a friendlier line. */
 function fmtChecked(text, ok) {
     const base = ok ? "онлайн" : "офлайн";
     if (!text) return base;
@@ -352,7 +368,6 @@ function fmtChecked(text, ok) {
 
 /* ------------------------------------ url & seo state --- */
 
-/** Compute SEO-friendly page heading based on active filters. */
 function computeHeading() {
     const meta = SOURCES[state.source] ?? SOURCES.somafm;
     if (state.source === "radiobrowser") {
@@ -362,7 +377,6 @@ function computeHeading() {
     return meta.pageTitle;
 }
 
-/** Read URL query parameters on startup or popstate. */
 function readUrlState() {
     const params = new URLSearchParams(window.location.search);
     const src = params.get("source");
@@ -382,10 +396,9 @@ function readUrlState() {
     if (el.search) el.search.value = state.query;
 
     const play = params.get("play");
-    state.playId = play ? play.trim() : null;
+    pendingPlayId = play ? play.trim() : "";
 }
 
-/** Update document.title to reflect either live playback or the current SEO view. */
 function updateDocumentTitle() {
     const channel = state.currentId ? byId(state.currentId) : null;
     if (state.playing && channel) {
@@ -399,7 +412,6 @@ function updateDocumentTitle() {
     document.title = `${heading} — слушать онлайн и скачать M3U8 | Guilliman's Radio`;
 }
 
-/** Synchronize URL parameters, <h1>, <title>, and notify Yandex.Metrika. */
 function syncUrlAndTitle(replace = false) {
     const params = new URLSearchParams();
     if (state.source !== "somafm") params.set("source", state.source);
@@ -437,6 +449,15 @@ function syncUrlAndTitle(replace = false) {
     }
 }
 
+function buildShareUrl(channel) {
+    const url = new URL(window.location.href);
+    url.search = "";
+    if (channel.source !== "somafm") url.searchParams.set("source", channel.source);
+    else if (state.kind !== "mp3") url.searchParams.set("kind", state.kind);
+    url.searchParams.set("play", channel.id);
+    return url.toString();
+}
+
 async function fetchWithRetry(
     url,
     { retries = 2, timeout = 15_000, accept = null } = {},
@@ -459,7 +480,6 @@ async function fetchWithRetry(
             return response;
         } catch (err) {
             lastError = err;
-            // 4xx errors will not fix themselves
             if (err.status >= 400 && err.status < 500) break;
             if (attempt < retries)
                 await sleep(400 * 2 ** attempt + Math.random() * 300);
@@ -468,7 +488,6 @@ async function fetchWithRetry(
     throw lastError ?? new Error("fetch failed");
 }
 
-/** channels.xml declares ISO-8859-1 — honour the encoding from the raw bytes. */
 function decodeXmlBuffer(buffer) {
     const head = new TextDecoder("latin1").decode(buffer.slice(0, 160));
     const declared = /encoding\s*=\s*["']([\w.-]+)["']/i.exec(head)?.[1];
@@ -494,7 +513,7 @@ const loadCache = () => {
             if (typeof url === "string") state.streams.set(key, url);
         }
     } catch {
-        /* corrupted cache — ignore */
+        /* ignore */
     }
 };
 
@@ -508,13 +527,12 @@ const saveCache = debounce(() => {
             }),
         );
     } catch {
-        /* quota exceeded — ignore, it is only a cache */
+        /* ignore */
     }
 }, 400);
 
 /* -------------------------------------------- favorites --- */
 
-/** Restore saved stations from localStorage, keeping only well-formed entries. */
 function loadFavorites() {
     try {
         const saved = JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? "[]");
@@ -527,7 +545,7 @@ function loadFavorites() {
               )
             : [];
     } catch {
-        state.favorites = []; // corrupted storage — start clean
+        state.favorites = [];
     }
 }
 
@@ -535,17 +553,11 @@ function saveFavorites() {
     try {
         localStorage.setItem(FAVORITES_KEY, JSON.stringify(state.favorites));
     } catch {
-        /* quota exceeded — favorites just won't persist */
+        /* ignore */
     }
 }
 
 const isFavorite = (id) => state.favorites.some((ch) => ch.id === id);
-
-/**
- * Snapshot a channel so a favorite keeps working even before its source list is
- * (re)loaded — it carries everything the card and player need: title, logo,
- * stream / .pls map, codec, country…
- */
 const favoriteSnapshot = (channel) => ({ ...channel });
 
 function toggleFavorite(id) {
@@ -562,13 +574,11 @@ function toggleFavorite(id) {
     toast(wasFav ? "Убрано из любимого" : "Добавлено в любимое");
     syncPlayerFav();
 
-    // On the favorites tab the list itself changed — repaint the whole thing.
     if (state.source === "favorites") {
         render();
         updatePlayButtons();
         return;
     }
-    // Elsewhere only the star that was clicked changes: keep focus and scroll.
     const btn = el.grid.querySelector(
         `.card[data-id="${CSS.escape(id)}"] .card__fav`,
     );
@@ -584,7 +594,6 @@ function paintFavButton(btn, isFav, title) {
     btn.setAttribute("title", isFav ? "Убрать из любимого" : "В любимое");
 }
 
-/** Sync the star inside the station dialog with the current favorite state. */
 function paintDetailFav(channel) {
     const isFav = isFavorite(channel.id);
     el.station.fav.setAttribute("aria-pressed", String(isFav));
@@ -597,7 +606,6 @@ async function loadChannels() {
     state.loading = true;
     state.error = null;
     state.channels = [];
-    state.currentId = null;
     setStatus("Загрузка каналов…", "is-busy");
     el.errorBox.hidden = true;
     el.grid.innerHTML = skeletons(8);
@@ -617,7 +625,7 @@ async function loadChannels() {
         if (state.channels.length === 0)
             throw new Error("в XML не найдено ни одного канала");
     } catch (err) {
-        if (state.source !== "somafm") return; // user switched while we were loading
+        if (state.source !== "somafm") return;
         state.loading = false;
         state.error = err;
         setStatus("Ошибка загрузки", "");
@@ -630,10 +638,11 @@ async function loadChannels() {
     }
 
     state.loading = false;
-    if (state.source !== "somafm") return; // user switched while we were loading
+    if (state.source !== "somafm") return;
     render();
     updateButtons();
     resolveAll();
+    void consumePendingPlay();
 }
 
 function parseChannels(doc) {
@@ -680,13 +689,11 @@ const currentList = () => {
     return state.rb.stations;
 };
 
-/** The one stream quality used for a SomaFM channel, preferring the active one. */
 function kindForChannel(channel, preferred = state.kind) {
     if (channel?.pls?.[preferred]) return preferred;
     return KIND_ORDER.find((kind) => channel?.pls?.[kind]) ?? null;
 }
 
-/** Is a channel's stream already resolved (SomaFM) or direct (radio-browser)? */
 function streamReadyFor(channel) {
     if (channel.source === "radiobrowser") return Boolean(channel.stream);
     const kind = kindForChannel(channel);
@@ -695,15 +702,12 @@ function streamReadyFor(channel) {
     );
 }
 
-/** Views that may contain SomaFM channels and therefore need .pls resolution. */
 const viewResolvesStreams = () =>
     state.source === "somafm" || state.source === "favorites";
 
-/** Signature of the active radio-browser request — used to skip redundant reloads. */
 const rbKey = () =>
     `${state.query.trim().toLowerCase()}|${state.rbTag}|${state.rbCountry}|${state.rbLimit}`;
 
-/** The catalogue base that last answered, remembered between visits (TTL-bounded). */
 function rememberedRbBase() {
     try {
         const raw = JSON.parse(localStorage.getItem(RB_API_MEMO_KEY) ?? "null");
@@ -715,11 +719,9 @@ function rememberedRbBase() {
     }
 }
 
-/** Preferred endpoint right now: the session winner, else the remembered one. */
 const preferredRbBase = () =>
     state.rb.api || rememberedRbBase() || RB_API_BUILTIN[0] || "";
 
-/** API bases to try, in order: the preferred endpoint first, the rest as backup. */
 function rbApiBases() {
     const preferred = preferredRbBase();
     return preferred
@@ -727,7 +729,6 @@ function rbApiBases() {
         : [...RB_API_BUILTIN];
 }
 
-/** Remember which endpoint answered so future visits skip a dead one. */
 function rememberRbBase(base) {
     try {
         localStorage.setItem(
@@ -735,11 +736,10 @@ function rememberRbBase(base) {
             JSON.stringify({ b: base, t: Date.now() }),
         );
     } catch {
-        /* storage disabled / full — the session pick is enough */
+        /* ignore */
     }
 }
 
-/** Drop the remembered endpoint after a total failure, so the next try re-probes. */
 function forgetRbBase() {
     try {
         localStorage.removeItem(RB_API_MEMO_KEY);
@@ -749,7 +749,7 @@ function forgetRbBase() {
 }
 
 async function probeRbEndpoint() {
-    if (state.rb.api) return; // already decided this session
+    if (state.rb.api) return;
     for (const base of rbApiBases()) {
         const timeout =
             base === RB_API_OFFICIAL ? RB_API_PROBE_TIMEOUT : RB_API_TIMEOUT;
@@ -761,12 +761,12 @@ async function probeRbEndpoint() {
                 headers: { Accept: "application/json" },
             });
             if (!response.ok) continue;
-            await response.json(); // only trust a real JSON reply
+            await response.json();
             state.rb.api = base;
             rememberRbBase(base);
             return;
         } catch {
-            /* blocked / timed out — try the next endpoint */
+            /* try next */
         } finally {
             clearTimeout(timer);
         }
@@ -781,7 +781,7 @@ async function rbFetchJson(path, options = {}) {
 
     for (let i = 0; i < bases.length; i++) {
         const base = bases[i];
-        const tries = i === 0 ? attempts : 1; // retry the primary endpoint, fall back once elsewhere
+        const tries = i === 0 ? attempts : 1;
         for (let attempt = 0; attempt < tries; attempt++) {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), timeout);
@@ -795,15 +795,14 @@ async function rbFetchJson(path, options = {}) {
                     err.status = response.status;
                     throw err;
                 }
-                const data = await response.json(); // still inside the timeout window
+                const data = await response.json();
                 clearTimeout(timer);
-                state.rb.api = base; // remember the winner for this session
-                rememberRbBase(base); // …and for the next visit
+                state.rb.api = base;
+                rememberRbBase(base);
                 return data;
             } catch (err) {
                 clearTimeout(timer);
                 lastError = err;
-                // A client error (4xx) will not improve on retry — move on to the next base.
                 if (err.status >= 400 && err.status < 500) break;
                 if (attempt < tries - 1)
                     await new Promise((resolve) =>
@@ -818,7 +817,6 @@ async function rbFetchJson(path, options = {}) {
     throw lastError ?? new Error("каталог радио недоступен");
 }
 
-/** Turn a catalogue failure into an actionable message. */
 function rbErrorMessage(err) {
     if (err?.name === "AbortError") {
         return "Сервер не ответил вовремя. Каталог радио временно недоступен — попробуйте позже.";
@@ -833,7 +831,7 @@ function rbSearchPath(limit, offset = 0) {
     const params = new URLSearchParams({
         limit: String(limit),
         offset: String(offset),
-        hidebroken: "true", // only stations that passed their last health check
+        hidebroken: "true",
         order: "votes",
         reverse: "true",
     });
@@ -858,7 +856,7 @@ async function rbFetchStations(onPage) {
                 attempts: 3,
             });
         } catch (err) {
-            if (stations.length) break; // keep the partial top list rather than show nothing
+            if (stations.length) break;
             throw err;
         }
         if (!Array.isArray(page))
@@ -866,19 +864,18 @@ async function rbFetchStations(onPage) {
         for (const station of page) {
             const uuid = station.stationuuid;
             if (uuid) {
-                if (seen.has(uuid)) continue; // pages can overlap while votes shift
+                if (seen.has(uuid)) continue;
                 seen.add(uuid);
             }
             stations.push(station);
         }
         if (onPage) onPage(stations.slice(0, total));
-        if (page.length < limit) break; // catalogue exhausted
+        if (page.length < limit) break;
     }
 
     return stations.slice(0, total);
 }
 
-/** Map a radio-browser station onto the shared channel shape used by the UI. */
 function normalizeRb(station) {
     const tags = String(station.tags ?? "")
         .split(",")
@@ -935,22 +932,22 @@ async function loadRb() {
         try {
             await loadRbFacets();
         } catch {
-            /* pickers stay empty — search still works without them */
+            /* pickers stay empty */
         }
         const data = await rbFetchStations((partial) => {
-            if (seq !== rbRequestSeq) return; // a newer request superseded this one
+            if (seq !== rbRequestSeq) return;
             state.rb.stations = partial
                 .map(normalizeRb)
                 .filter((station) => station.stream);
             render();
         });
-        if (seq !== rbRequestSeq) return; // a newer request superseded this one
+        if (seq !== rbRequestSeq) return;
         state.rb.stations = data
             .map(normalizeRb)
             .filter((station) => station.stream);
         state.rb.key = key;
     } catch (err) {
-        if (seq !== rbRequestSeq || state.source !== "radiobrowser") return; // superseded / switched away
+        if (seq !== rbRequestSeq || state.source !== "radiobrowser") return;
         state.loading = false;
         state.error = err;
         setStatus("Ошибка загрузки", "");
@@ -966,9 +963,9 @@ async function loadRb() {
     state.loading = false;
     render();
     updateButtons();
+    void consumePendingPlay();
 }
 
-/** Populate the genre / country pickers once, then keep them in localStorage. */
 async function loadRbFacets() {
     if (state.rb.facets) {
         el.rbTag.value = state.rbTag;
@@ -989,7 +986,7 @@ async function loadRbFacets() {
             return;
         }
     } catch {
-        /* corrupted cache — refetch below */
+        /* ignore */
     }
 
     const [tags, countries] = await Promise.all([
@@ -1025,7 +1022,7 @@ async function loadRbFacets() {
             }),
         );
     } catch {
-        /* quota exceeded — it is only a convenience cache */
+        /* ignore */
     }
 }
 
@@ -1048,7 +1045,6 @@ function fillFacets(tags, countries) {
     fillSelect(el.rbCountry, countryOpts, state.rbCountry);
 }
 
-/** Replace a select's options, keeping its placeholder and current value. */
 function fillSelect(select, options, selected = "") {
     const placeholder = select.querySelector("option");
     select.replaceChildren(
@@ -1068,6 +1064,7 @@ function reloadCurrent() {
     else if (state.source === "favorites") {
         render();
         resolveAll(state.favorites);
+        void consumePendingPlay();
     } else void loadChannels();
 }
 
@@ -1087,7 +1084,6 @@ async function resolvePls(plsUrl) {
     }
 }
 
-/** Resolve every .pls of the current quality with a small worker pool. */
 function resolveAll(list = state.channels) {
     const generation = ++state.resolve.generation;
     const kind = state.kind;
@@ -1160,7 +1156,6 @@ function skeletons(count) {
     ).join("");
 }
 
-/** Column comparators — ascending; direction is applied by the caller. */
 const SORTERS = {
     title: (a, b) => a.title.localeCompare(b.title, "ru"),
     genre: (a, b) =>
@@ -1211,7 +1206,6 @@ function visibleChannels() {
     return [...list].sort((a, b) => sign * cmp(a, b));
 }
 
-/** Label of the "quality" stat — the active source's own flavour. */
 const qualityStatText = () => {
     if (state.source === "somafm") return KINDS[state.kind].short;
     if (state.source === "favorites") return "микс";
@@ -1245,23 +1239,9 @@ function render() {
     updateButtons(list.length);
     syncStatus();
     paintSortHeaders();
-    syncVibes();
-    if (state.playId && !state.loading) void applyPlayParam();
+    syncVibeChips();
 }
 
-/** Highlight the quick-genre chip that matches the active filter. */
-function syncVibes() {
-    if (!el.vibes) return;
-    const active =
-        state.source === "radiobrowser"
-            ? state.rbTag.trim().toLowerCase()
-            : state.query.trim().toLowerCase();
-    for (const chip of el.vibes.querySelectorAll("button[data-tag]")) {
-        chip.setAttribute("aria-pressed", String(chip.dataset.tag === active));
-    }
-}
-
-/** Keep rows of the table header in sync with the active column sort. */
 function paintSortHeaders() {
     const dirWord = state.sort.dir === "asc" ? "по возрастанию" : "по убыванию";
     const labels = SOURCES[state.source].sortLabels;
@@ -1295,9 +1275,39 @@ function syncStatus() {
     setStatus("", "is-ok");
 }
 
+/* ------------------------------------------- vibe chips --- */
+
+function syncVibeChips() {
+    if (!el.vibes) return;
+    const isRb = state.source === "radiobrowser";
+    const activeVal = (isRb ? state.rbTag : state.query).trim().toLowerCase();
+    for (const btn of el.vibes.querySelectorAll("button.vibe")) {
+        const match = isRb ? btn.dataset.tag : btn.dataset.soma;
+        btn.setAttribute("aria-pressed", String(Boolean(activeVal) && activeVal === match));
+    }
+}
+
+function toggleVibe(btn) {
+    if (state.source === "radiobrowser") {
+        const next = state.rbTag.toLowerCase() === btn.dataset.tag ? "" : btn.dataset.tag;
+        state.rbTag = next;
+        el.rbTag.value = next;
+        syncVibeChips();
+        syncUrlAndTitle();
+        void loadRb();
+        return;
+    }
+    const word = btn.dataset.soma || btn.dataset.tag;
+    const next = state.query.trim().toLowerCase() === word ? "" : word;
+    state.query = next;
+    el.search.value = next;
+    syncUrlAndTitle(true);
+    render();
+    updatePlayButtons();
+}
+
 /* ----------------------------------------------- sources --- */
 
-/** Point every source-dependent label and control at the active source. */
 function applySourceChrome() {
     const meta = SOURCES[state.source];
     el.pageTitle.textContent = computeHeading();
@@ -1317,7 +1327,7 @@ function applySourceChrome() {
     updateStats();
     updateButtons();
     updatePlayerFormat();
-    syncVibes();
+    syncVibeChips();
 }
 
 function selectSource(source) {
@@ -1344,11 +1354,10 @@ function selectSource(source) {
         state.loading = false;
         render();
         updateButtons();
-        resolveAll(state.favorites); // fill in any SomaFM favorites' streams
+        resolveAll(state.favorites);
         return;
     }
 
-    // radio-browser results are already there and still match the filters
     if (state.rb.stations.length && state.rb.key === rbKey()) {
         state.loading = false;
         render();
@@ -1436,19 +1445,8 @@ async function copyText(text, okMessage) {
     }
 }
 
-/** Copy the track line from any of the three places it is shown. */
-function copyCurrentTrack(okMessage) {
-    const text = currentTrackText();
-    if (!text) {
-        toast("Трек пока неизвестен", true);
-        return;
-    }
-    void copyText(text, okMessage);
-}
-
 let stationDetailsId = null;
 
-/** Present the "Всё радио" station card. All data lives in the loaded list. */
 function openStationDetails(id) {
     const channel = byId(id);
     if (!channel || channel.source !== "radiobrowser") return;
@@ -1534,6 +1532,9 @@ function updateButtons(listLength = visibleChannels().length) {
         : state.loading
           ? `Скачать ${SOURCES[state.source].file}`
           : `Скачать ${SOURCES[state.source].file} (${listLength})`;
+    if (el.deck.random) {
+        el.deck.random.disabled = currentList().length === 0 && !state.loading;
+    }
 }
 
 function updateStreamStat() {
@@ -1568,6 +1569,289 @@ const updateStats = () => {
     el.stats.quality.textContent = qualityStatText();
     updateStreamStat();
 };
+
+/* ------------------------------------------- OLED scopes --- */
+
+const scopeState = {
+    raf: 0,
+    lastTs: 0,
+    deckBars: new Float32Array(20),
+    deckPeaks: new Float32Array(20),
+    zenBars: new Float32Array(32),
+    zenPeaks: new Float32Array(32),
+};
+
+function drawScopeCanvas(canvas, bars, peaks, dt, mode, vol) {
+    if (!canvas) return false;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || Number(canvas.getAttribute("width")) || 160;
+    const h = canvas.clientHeight || Number(canvas.getAttribute("height")) || 44;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const n = bars.length;
+    const padX = 6;
+    const padY = 5;
+    const innerW = w - padX * 2;
+    const innerH = h - padY * 2;
+    const gap = 2;
+    const barW = Math.max(2, (innerW - gap * (n - 1)) / n);
+    const t = performance.now() * 0.001;
+    let moving = false;
+
+    for (let i = 0; i < n; i++) {
+        let target = 0.06;
+        if (mode === "live") {
+            const gain = el.audio.muted ? 0.16 : 0.35 + vol * 0.65;
+            const wave =
+                0.48 +
+                0.28 * Math.sin(t * 5.2 + i * 0.62) +
+                0.18 * Math.cos(t * 8.7 - i * 1.1) +
+                0.12 * Math.sin(t * 13.4 + i * 2.3);
+            const tilt = 1 - Math.abs(i / (n - 1) - 0.38) * 0.42;
+            target = Math.min(0.96, Math.max(0.12, wave * tilt * gain));
+            moving = true;
+        } else if (mode === "buffering") {
+            const scan = ((t * 1.4) % 1) * (n - 1);
+            const dist = Math.abs(i - scan);
+            target = Math.max(0.08, 0.72 * Math.exp(-dist * dist * 0.25));
+            moving = true;
+        }
+
+        const speed = target > bars[i] ? 16 : 6.5;
+        bars[i] += (target - bars[i]) * Math.min(1, dt * speed);
+        if (Math.abs(target - bars[i]) > 0.01) moving = true;
+
+        if (bars[i] >= peaks[i]) {
+            peaks[i] = bars[i];
+        } else {
+            peaks[i] = Math.max(bars[i], peaks[i] - dt * 0.42);
+            if (peaks[i] > bars[i] + 0.015) moving = true;
+        }
+
+        const x = padX + i * (barW + gap);
+        const bh = Math.max(2, bars[i] * innerH);
+        const y = h - padY - bh;
+
+        ctx.fillStyle = mode === "buffering" ? "#f5b942" : "#c9f24b";
+        ctx.globalAlpha = mode === "idle" || mode === "paused" ? 0.28 : 0.9;
+        ctx.fillRect(x, y, barW, bh);
+
+        if (mode === "live" || peaks[i] > 0.14) {
+            const py = h - padY - peaks[i] * innerH - 2;
+            ctx.fillStyle = "#ecfb9f";
+            ctx.globalAlpha = mode === "live" ? 0.95 : 0.35;
+            ctx.fillRect(x, Math.max(2, py), barW, 1.5);
+        }
+    }
+
+    ctx.restore();
+    return moving;
+}
+
+function tickScopes(now) {
+    const dt = scopeState.lastTs ? Math.min(0.05, (now - scopeState.lastTs) / 1000) : 0.016;
+    scopeState.lastTs = now;
+
+    const mode = reducedMotion()
+        ? state.playing
+            ? "paused"
+            : "idle"
+        : state.streamStatus;
+    const vol = state.userVolume;
+
+    const m1 = drawScopeCanvas(el.deck.scope, scopeState.deckBars, scopeState.deckPeaks, dt, mode, vol);
+    const m2 = el.zen.dialog.open
+        ? drawScopeCanvas(el.zen.scope, scopeState.zenBars, scopeState.zenPeaks, dt, mode, vol)
+        : false;
+
+    if ((m1 || m2) && !reducedMotion()) {
+        scopeState.raf = requestAnimationFrame(tickScopes);
+    } else {
+        scopeState.raf = 0;
+        scopeState.lastTs = 0;
+    }
+}
+
+function wakeScopes() {
+    if (scopeState.raf) return;
+    scopeState.lastTs = 0;
+    scopeState.raf = requestAnimationFrame(tickScopes);
+}
+
+/* --------------------------------------- deck, zen, sleep --- */
+
+function setStreamStatus(next) {
+    state.streamStatus = next;
+    document.body.dataset.stream = next;
+    const label =
+        next === "live"
+            ? "ON AIR"
+            : next === "buffering"
+              ? "SYNCING"
+              : next === "paused"
+                ? "PAUSED"
+                : "STANDBY";
+    if (el.deck.status) el.deck.status.textContent = label;
+    if (el.zen.status) el.zen.status.textContent = label;
+    wakeScopes();
+}
+
+function paintLogoPair(imgEl, fallbackEl, src) {
+    fallbackEl.hidden = Boolean(src);
+    imgEl.hidden = !src;
+    if (src) {
+        imgEl.src = src;
+        imgEl.alt = "";
+        imgEl.onerror = () => {
+            imgEl.hidden = true;
+            fallbackEl.hidden = false;
+        };
+    }
+}
+
+function syncDeckAndZen() {
+    const channel = state.currentId ? byId(state.currentId) : null;
+    const track = currentTrackText();
+    const fmt = channel ? channelFormat(channel) : "—";
+
+    el.deck.root.classList.toggle("is-active", Boolean(channel));
+    el.deck.format.textContent = fmt;
+    el.deck.timer.hidden = !channel;
+    el.deck.timer.textContent = fmtDuration(state.airSeconds);
+    el.deck.share.hidden = !channel;
+    el.deck.zen.hidden = !channel;
+    el.player.zen.disabled = !channel;
+
+    if (!channel) {
+        paintLogoPair(el.deck.logo, el.deck.fallback, "");
+        el.deck.title.textContent = "Приёмник готов к работе";
+        el.deck.desc.textContent =
+            "Выберите станцию из каталога ниже или поймайте случайную волну";
+        el.deck.trackRow.hidden = true;
+        el.deck.recent.hidden = true;
+        return;
+    }
+
+    paintLogoPair(el.deck.logo, el.deck.fallback, channel.image);
+    el.deck.title.textContent = channel.title;
+    el.deck.desc.textContent =
+        channel.description || channel.lastPlaying || channel.genre || "Интернет-радио";
+
+    if (track) {
+        el.deck.trackRow.hidden = false;
+        el.deck.trackText.textContent = track;
+        el.deck.find.hidden = false;
+        el.deck.find.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(track)}`;
+    } else {
+        el.deck.trackRow.hidden = true;
+        el.deck.find.hidden = true;
+    }
+
+    const recentList = Array.isArray(state.now?.recent) ? state.now.recent : [];
+    if (recentList.length > 0) {
+        el.deck.recent.hidden = false;
+        el.deck.recent.innerHTML =
+            `<span class="deck__recent-label">Ранее:</span>` +
+            recentList
+                .map((song) => {
+                    const line = `${song.artist} — ${song.title}`;
+                    return `<button type="button" class="deck__recent-item" data-copy-track="${esc(line)}" title="Нажмите, чтобы скопировать: ${esc(line)}">${esc(line)}</button>`;
+                })
+                .join("");
+    } else {
+        el.deck.recent.hidden = true;
+        el.deck.recent.innerHTML = "";
+    }
+
+    // Zen view sync
+    paintLogoPair(el.zen.logo, el.zen.fallback, channel.image);
+    el.zen.title.textContent = channel.title;
+    el.zen.desc.textContent =
+        channel.description || channel.genre || SOURCES[channel.source]?.label || "";
+    el.zen.format.textContent = fmt;
+    el.zen.timer.textContent = fmtDuration(state.airSeconds);
+    el.zen.track.textContent = track || "Прямой эфир";
+    const isFav = isFavorite(channel.id);
+    el.zen.fav.setAttribute("aria-pressed", String(isFav));
+}
+
+function updateZenClock() {
+    if (!el.zen.clock) return;
+    el.zen.clock.textContent = new Date().toLocaleTimeString("ru-RU", {
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+}
+
+function openZen() {
+    if (!state.currentId) return;
+    updateZenClock();
+    syncDeckAndZen();
+    if (!el.zen.dialog.open) el.zen.dialog.showModal();
+    wakeScopes();
+}
+
+function closeZen() {
+    if (el.zen.dialog.open) el.zen.dialog.close();
+}
+
+function cycleSleepTimer() {
+    const idx = SLEEP_STEPS.indexOf(state.sleepTotalMin);
+    const nextMin = SLEEP_STEPS[(idx + 1) % SLEEP_STEPS.length];
+    state.sleepTotalMin = nextMin;
+    state.sleepRemaining = nextMin * 60;
+
+    if (nextMin === 0) {
+        el.audio.volume = state.userVolume;
+        el.player.sleepBtn.setAttribute("aria-pressed", "false");
+        el.player.sleepLabel.hidden = true;
+        toast("Таймер сна отключён");
+    } else {
+        el.player.sleepBtn.setAttribute("aria-pressed", "true");
+        el.player.sleepLabel.hidden = false;
+        el.player.sleepLabel.textContent = fmtDuration(state.sleepRemaining);
+        toast(`Таймер сна: ${nextMin} мин`);
+    }
+}
+
+setInterval(() => {
+    if (state.playing && state.currentId) {
+        state.airSeconds += 1;
+        const formatted = fmtDuration(state.airSeconds);
+        el.deck.timer.textContent = formatted;
+        if (el.zen.dialog.open) el.zen.timer.textContent = formatted;
+    }
+
+    if (el.zen.dialog.open) updateZenClock();
+
+    if (state.sleepRemaining > 0) {
+        state.sleepRemaining -= 1;
+        el.player.sleepLabel.textContent = fmtDuration(state.sleepRemaining);
+
+        if (state.sleepRemaining <= 10 && state.sleepRemaining > 0) {
+            el.audio.volume = Math.max(0, state.userVolume * (state.sleepRemaining / 10));
+        }
+
+        if (state.sleepRemaining <= 0) {
+            state.sleepTotalMin = 0;
+            el.audio.pause();
+            el.audio.volume = state.userVolume;
+            el.player.sleepBtn.setAttribute("aria-pressed", "false");
+            el.player.sleepLabel.hidden = true;
+            toast("Таймер сна завершён");
+        }
+    }
+}, 1000);
 
 /* ------------------------------------------------ player --- */
 
@@ -1613,6 +1897,7 @@ async function changeQuality(newKind) {
 
     updatePlayerFormat();
     syncUrlAndTitle(true);
+    syncDeckAndZen();
 
     updateStats();
     render();
@@ -1622,6 +1907,7 @@ async function changeQuality(newKind) {
         const channel = byId(state.currentId);
         if (channel) {
             setPlayerNow("Смена качества потока…");
+            setStreamStatus("buffering");
             const stream = await ensureStream(channel);
             if (stream && state.currentId === channel.id) {
                 const wasPlaying = state.playing || !el.audio.paused;
@@ -1630,7 +1916,7 @@ async function changeQuality(newKind) {
                     try {
                         await el.audio.play();
                     } catch {
-                        // handle auto-play restrictions if any
+                        /* ignore */
                     }
                 }
                 refreshNowPlaying();
@@ -1650,38 +1936,43 @@ function trackRbClick(channel) {
         signal: controller.signal,
         headers: { Accept: "application/json" },
     })
-        .catch(() => {
-            /* click counter is best-effort */
-        })
+        .catch(() => {})
         .finally(() => clearTimeout(timer));
 }
 
-async function playChannel(id) {
+async function playChannel(id, { silentAutoplay = false } = {}) {
     const channel = byId(id);
     if (!channel) return;
 
-    if (state.currentId === id && el.audio.src) {
+    if (state.currentId === id && el.audio.src && !silentAutoplay) {
         togglePlayback();
         return;
     }
 
+    if (activeSessionId !== id) {
+        state.airSeconds = 0;
+        activeSessionId = id;
+    }
+
     state.currentId = id;
     state.now = null;
-    liveSince = Date.now();
-    paintDeckRecent([]);
     failedAttempts = 0;
     paintPlayerStation(channel);
     updatePlayButtons();
     setPlayerNow("Подключение к потоку…");
+    setStreamStatus("buffering");
+    syncDeckAndZen();
 
     const stream = await ensureStream(channel);
     if (!stream) {
         toast("Не удалось получить ссылку на поток", true);
         state.currentId = null;
+        setStreamStatus("idle");
+        syncDeckAndZen();
         updatePlayButtons();
         return;
     }
-    if (state.currentId !== id) return; // user switched while resolving
+    if (state.currentId !== id) return;
 
     el.audio.src = stream.url;
     trackRbClick(channel);
@@ -1690,16 +1981,82 @@ async function playChannel(id) {
     } catch (err) {
         if (err?.name !== "AbortError") {
             state.playing = false;
+            setStreamStatus("paused");
             updatePlayButtons();
-            toast(
-                err?.name === "NotAllowedError"
-                    ? "Браузер запретил автозапуск — нажмите «Слушать» ещё раз"
-                    : "Не удалось начать воспроизведение",
-                true,
-            );
+            setPlayerNow("Нажмите ▶ для запуска");
+            if (!silentAutoplay) {
+                toast(
+                    err?.name === "NotAllowedError"
+                        ? "Браузер запретил автозапуск — нажмите «Слушать» ещё раз"
+                        : "Не удалось начать воспроизведение",
+                    true,
+                );
+            }
         }
     }
     refreshNowPlaying();
+}
+
+function tuneRandom() {
+    clearTimeout(tuningTimer);
+    let pool = visibleChannels();
+    if (pool.length === 0) pool = currentList();
+    if (pool.length === 0) return;
+
+    const candidates =
+        pool.length > 1 ? pool.filter((ch) => ch.id !== state.currentId) : pool;
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    if (!picked) return;
+
+    if (reducedMotion()) {
+        void playChannel(picked.id);
+        return;
+    }
+
+    setStreamStatus("buffering");
+    const freqs = ["91.4", "96.8", "102.1", "105.7"];
+    let stepIdx = 0;
+    const sweep = () => {
+        if (stepIdx < freqs.length) {
+            el.deck.title.textContent = `TUNING ${freqs[stepIdx]} MHz…`;
+            stepIdx += 1;
+            tuningTimer = setTimeout(sweep, 55);
+        } else {
+            void playChannel(picked.id);
+        }
+    };
+    sweep();
+}
+
+async function consumePendingPlay() {
+    if (!pendingPlayId) return;
+    const targetId = pendingPlayId;
+    pendingPlayId = "";
+
+    let channel = byId(targetId);
+    if (!channel && targetId.startsWith("rb:")) {
+        const uuid = targetId.slice(3);
+        try {
+            const list = await rbFetchJson(
+                `/json/stations/byuuid/${encodeURIComponent(uuid)}`,
+            );
+            if (Array.isArray(list) && list[0]) {
+                const norm = normalizeRb(list[0]);
+                if (norm.stream) {
+                    state.rb.stations.unshift(norm);
+                    if (state.source === "radiobrowser") render();
+                    channel = norm;
+                }
+            }
+        } catch {
+            /* ignore */
+        }
+    }
+
+    if (!channel) return;
+    const card = el.grid.querySelector(`.card[data-id="${CSS.escape(channel.id)}"]`);
+    card?.scrollIntoView({ block: "center", behavior: "smooth" });
+    void playChannel(channel.id, { silentAutoplay: true });
 }
 
 function togglePlayback() {
@@ -1720,7 +2077,6 @@ function step(delta) {
     void playChannel(next.id);
 }
 
-/** Codec + bitrate label for a station, e.g. "MP3 128". */
 function channelFormat(channel) {
     if (channel.source === "somafm") return KINDS[state.kind].short;
     const codec = String(channel.codec || "")
@@ -1739,117 +2095,33 @@ function updatePlayerFormat() {
         : state.source === "somafm"
           ? KINDS[state.kind].short
           : "—";
-    if (el.deck.format) {
-        el.deck.format.textContent = channel ? channelFormat(channel) : "—";
-    }
 }
 
 function paintPlayerStation(channel) {
     el.player.title.textContent = channel.title;
-    el.player.fallback.hidden = Boolean(channel.image);
-    el.player.logo.hidden = !channel.image;
-    if (channel.image) {
-        el.player.logo.src = channel.image;
-        el.player.logo.alt = "";
-        el.player.logo.onerror = () => {
-            el.player.logo.hidden = true;
-            el.player.fallback.hidden = false;
-        };
-    }
-    paintDeckStation(channel);
-    paintZenStation(channel);
+    paintLogoPair(el.player.logo, el.player.fallback, channel.image);
     updatePlayerFormat();
     updateMediaSession(channel);
     updateDocumentTitle();
 }
 
-/** Fill the Active Tuner Deck with the selected station. */
-function paintDeckStation(channel) {
-    if (!el.deck.root) return;
-    el.deck.root.hidden = !channel;
-    if (!channel) return;
-
-    el.deck.title.textContent = channel.title;
-    el.deck.desc.textContent = channel.description || channel.genre || "—";
-    el.deck.format.textContent = channelFormat(channel);
-    paintCover(el.deck.logo, el.deck.fallback, channel);
-    updateDeckFind(channel);
-}
-
-/** Mirror the selected station into the fullscreen Zen view. */
-function paintZenStation(channel) {
-    if (!el.zen.root || !channel) return;
-    el.zen.title.textContent = channel.title;
-    paintCover(el.zen.logo, el.zen.fallback, channel);
-}
-
-/** Shared cover-image fallback for the deck and the Zen view. */
-function paintCover(img, fallback, channel) {
-    if (!img || !fallback) return;
-    if (channel.image) {
-        img.hidden = false;
-        fallback.hidden = true;
-        img.src = channel.image;
-        img.alt = "";
-        img.onerror = () => {
-            img.hidden = true;
-            fallback.hidden = false;
-        };
-    } else {
-        img.hidden = true;
-        fallback.hidden = false;
-    }
-}
-
-/** Point the deck's "Найти" button at the current station or track. */
-function updateDeckFind(channel) {
-    if (!el.deck.find) return;
-    const query = currentTrackText() || channel?.title || "";
-    el.deck.find.href = `https://music.youtube.com/search?q=${encodeURIComponent(query)}`;
-}
-
-/** Show the last few SomaFM tracks under the current one. */
-function paintDeckRecent(list = []) {
-    if (!el.deck.recent) return;
-    el.deck.recent.replaceChildren(
-        ...list.slice(0, 3).map((song) => {
-            const item = document.createElement("li");
-            item.textContent = `${song.artist} — ${song.title}`;
-            return item;
-        }),
-    );
-}
-
 function setPlayerNow(text) {
     el.player.now.textContent = text;
-    const track = currentTrackText();
-    el.player.now.classList.toggle("is-copyable", Boolean(track));
-    if (el.deck.track) {
-        el.deck.track.textContent = text || "—";
-        el.deck.track.classList.toggle("is-empty", !track);
-    }
-    if (el.zen.track) {
-        el.zen.track.textContent = text || "—";
-        el.zen.track.classList.toggle("is-empty", !track);
-    }
-    updateDeckFind(byId(state.currentId));
 }
 
-/** Keep the player's star in sync with the current station's favorite state. */
 function syncPlayerFav() {
     const channel = state.currentId ? byId(state.currentId) : null;
     const favBtn = el.player.fav;
     favBtn.disabled = !channel;
     const isFav = Boolean(channel) && isFavorite(channel.id);
-    const label = channel
-        ? `${isFav ? "Убрать из любимого" : "Добавить в любимое"}: ${channel.title}`
-        : "Добавить в любимое";
     favBtn.setAttribute("aria-pressed", String(isFav));
-    favBtn.setAttribute("aria-label", label);
-
-    el.zen.fav.disabled = !channel;
+    favBtn.setAttribute(
+        "aria-label",
+        channel
+            ? `${isFav ? "Убрать из любимого" : "Добавить в любимое"}: ${channel.title}`
+            : "Добавить в любимое",
+    );
     el.zen.fav.setAttribute("aria-pressed", String(isFav));
-    el.zen.fav.setAttribute("aria-label", label);
 }
 
 function updatePlayButtons() {
@@ -1857,30 +2129,19 @@ function updatePlayButtons() {
     el.player.toggle.disabled = !hasSource;
     el.player.prev.disabled = !hasSource;
     el.player.next.disabled = !hasSource;
+    el.player.zen.disabled = !hasSource;
     document.body.classList.toggle("is-playing", state.playing);
-    el.player.toggle.setAttribute(
-        "aria-label",
-        state.playing ? "Пауза" : "Воспроизвести",
-    );
-    el.zen.toggle.disabled = !hasSource;
-    el.zen.prev.disabled = !hasSource;
-    el.zen.next.disabled = !hasSource;
-    el.zen.toggle.setAttribute(
-        "aria-label",
-        state.playing ? "Пауза" : "Воспроизвести",
-    );
-    if (el.deck.root) el.deck.root.hidden = !hasSource;
+    const label = state.playing ? "Пауза" : "Воспроизвести";
+    el.player.toggle.setAttribute("aria-label", label);
+    el.zen.toggle.setAttribute("aria-label", label);
     syncPlayerFav();
     updateDocumentTitle();
-
-    if (state.playing) startScope();
-    else stopScope();
 
     for (const card of el.grid.querySelectorAll(".card")) {
         const current = card.dataset.id === state.currentId;
         const active = current && state.playing;
-        card.classList.toggle("is-playing", current); // selected row
-        card.classList.toggle("is-live", active); // actually playing → animated
+        card.classList.toggle("is-playing", current);
+        card.classList.toggle("is-live", active);
         const main = card.querySelector(".card__main");
         if (main) main.setAttribute("aria-pressed", String(active));
     }
@@ -1894,7 +2155,6 @@ function syncMuteUi() {
     el.player.mute.setAttribute("title", label);
 }
 
-/** Text of the currently playing track from either source, or '' if unknown. */
 function currentTrackText() {
     const now = state.now;
     if (!now) return "";
@@ -1917,7 +2177,7 @@ function updateMediaSession(channel) {
                 : [],
         });
     } catch {
-        /* media session is a progressive enhancement */
+        /* ignore */
     }
 }
 
@@ -1939,7 +2199,7 @@ async function fetchIcyTitle(channel) {
         const data = await response.json().catch(() => null);
         return typeof data?.title === "string" ? data.title.trim() : "";
     } catch {
-        return ""; // offline / no metadata — keep the fallback line
+        return "";
     } finally {
         clearTimeout(timer);
     }
@@ -1965,12 +2225,11 @@ function refreshNowPlaying() {
                 } else if (!state.now?.icy) {
                     setPlayerNow(fallback);
                 }
+                syncDeckAndZen();
                 updateMediaSession(channel);
                 updateDocumentTitle();
             })
-            .catch(() => {
-                /* keep the fallback — metadata is best-effort */
-            })
+            .catch(() => {})
             .finally(() => {
                 if (state.currentId === channel.id) {
                     nowPlayingTimer = setTimeout(
@@ -1992,21 +2251,19 @@ function refreshNowPlaying() {
             const songs = Array.isArray(data?.songs) ? data.songs : [];
             if (!songs.length || state.currentId !== channel.id) return;
             const current = songs[0];
-            const recent = songs[1];
-            const recentList = songs.slice(1, 4);
-            state.now = { current, recent, recentList };
-            setPlayerNow(`${current.artist} — ${current.title}`);
-            paintDeckRecent(recentList);
+            const recent = songs.slice(1, 4);
+            state.now = { current, recent };
+            const line = `${current.artist} — ${current.title}`;
+            setPlayerNow(line);
+            syncDeckAndZen();
             updateMediaSession(channel);
             updateDocumentTitle();
             const card = el.grid.querySelector(
                 `[data-id="${CSS.escape(channel.id)}"] .card__now`,
             );
-            if (card) card.textContent = `${current.artist} — ${current.title}`;
+            if (card) card.textContent = line;
         })
-        .catch(() => {
-            /* offline / rate limited — keep the last known track */
-        })
+        .catch(() => {})
         .finally(() => {
             if (state.currentId === channel.id) {
                 nowPlayingTimer = setTimeout(
@@ -2058,7 +2315,7 @@ function buildPlaylist(list) {
 function downloadPlaylist() {
     const list = visibleChannels();
     if (list.length === 0) return;
-    const text = "\uFEFF" + buildPlaylist(list); // BOM keeps titles correct in Windows players
+    const text = "\uFEFF" + buildPlaylist(list);
     const blob = new Blob([text], { type: "audio/x-mpegurl;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -2075,27 +2332,10 @@ async function copyPlaylist() {
     const list = visibleChannels();
     if (list.length === 0) return;
     const text = buildPlaylist(list);
-    try {
-        await navigator.clipboard.writeText(text);
-        toast(
-            `Скопировано в буфер: ${list.length} ${stationsWord(list.length)}`,
-        );
-    } catch {
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        const ok = document.execCommand("copy");
-        area.remove();
-        toast(
-            ok
-                ? `Скопировано: ${list.length} ${stationsWord(list.length)}`
-                : "Копирование не поддерживается браузером",
-            !ok,
-        );
-    }
+    await copyText(
+        text,
+        `Скопировано в буфер: ${list.length} ${stationsWord(list.length)}`,
+    );
 }
 
 /* ------------------------------------------------- toast --- */
@@ -2114,250 +2354,6 @@ function toast(message, isError = false) {
             el.toast.hidden = true;
         }, 250);
     }, 3200);
-}
-
-/* ------------------------------------------ tuner extras --- */
-
-const SCOPE_BARS = 18;
-const scopePeaks = new Map();
-const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-let scopeFrameId = 0;
-
-function peaksFor(canvas) {
-    if (!scopePeaks.has(canvas)) {
-        scopePeaks.set(canvas, new Array(SCOPE_BARS).fill(0));
-    }
-    return scopePeaks.get(canvas);
-}
-
-/** Decorative OLED spectrum: 18 lime bars with falling peak-hold caps. */
-function drawScope(canvas, time) {
-    if (!canvas || typeof canvas.getContext !== "function") return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-
-    const gap = w > 300 ? 3 : 2;
-    const barW = (w - gap * (SCOPE_BARS - 1)) / SCOPE_BARS;
-    const peaks = peaksFor(canvas);
-    const animate = state.playing && !reduceMotion.matches;
-
-    for (let i = 0; i < SCOPE_BARS; i += 1) {
-        let frac;
-        if (animate) {
-            const wave =
-                Math.sin(time / 210 + i * 0.62) * 0.5 +
-                Math.sin(time / 83 + i * 1.37) * 0.3 +
-                0.55;
-            frac = Math.max(0.08, Math.min(1, wave));
-        } else {
-            frac = state.playing ? 0.5 : 0.08;
-        }
-        const barH = Math.max(2, frac * (h - 4));
-        peaks[i] = animate
-            ? Math.max(barH, peaks[i] - Math.max(0.4, h * 0.012))
-            : barH;
-
-        const x = i * (barW + gap);
-        ctx.fillStyle = "#c9f24b";
-        ctx.fillRect(x, h - 1 - barH, barW, barH);
-        ctx.fillStyle = "rgba(201, 242, 75, .55)";
-        ctx.fillRect(x, Math.max(0, h - 1 - peaks[i] - 2), barW, 1.5);
-    }
-}
-
-function scopeFrame(time) {
-    scopeFrameId = 0;
-    if (el.deck.root && !el.deck.root.hidden) drawScope(el.deck.scope, time);
-    if (el.zen.root && !el.zen.root.hidden) drawScope(el.zen.scope, time);
-    if (state.playing && !reduceMotion.matches) {
-        scopeFrameId = requestAnimationFrame(scopeFrame);
-    }
-}
-
-function startScope() {
-    if (scopeFrameId) return;
-    if (reduceMotion.matches) {
-        if (el.deck.root && !el.deck.root.hidden)
-            drawScope(el.deck.scope, 0);
-        if (el.zen.root && !el.zen.root.hidden) drawScope(el.zen.scope, 0);
-        return;
-    }
-    scopeFrameId = requestAnimationFrame(scopeFrame);
-}
-
-function stopScope() {
-    if (scopeFrameId) cancelAnimationFrame(scopeFrameId);
-    scopeFrameId = 0;
-    if (el.deck.scope) drawScope(el.deck.scope, 0);
-    if (el.zen.scope) drawScope(el.zen.scope, 0);
-}
-
-const STREAM_LABELS = { live: "ON AIR", buffering: "SYNCING", idle: "PAUSED" };
-
-/** Mirror the audio element's state into body + deck status badges. */
-function setStreamState(value) {
-    const next = STREAM_LABELS[value] ? value : "idle";
-    document.body.dataset.stream = next;
-    if (el.deck.root) el.deck.root.dataset.stream = next;
-    if (el.deck.status) el.deck.status.textContent = STREAM_LABELS[next];
-    if (el.zen.status) el.zen.status.textContent = STREAM_LABELS[next];
-}
-
-/* sleep timer — off → 15 → 30 → 60 → off */
-const SLEEP_STEPS = [0, 15, 30, 60];
-let sleepMinutes = 0;
-let sleepDeadline = 0;
-let sleepTicker = 0;
-let sleepBaseVolume = 1;
-let sleepBaseMuted = false;
-
-const sleepText = (ms) => {
-    const total = Math.max(0, Math.ceil(ms / 1000));
-    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-};
-
-function setSleep(minutes) {
-    clearInterval(sleepTicker);
-    sleepTicker = 0;
-    sleepMinutes = minutes;
-
-    if (el.sleep.btn) {
-        el.sleep.btn.classList.toggle("is-active", minutes > 0);
-        el.sleep.label.hidden = minutes === 0;
-        el.sleep.btn.setAttribute(
-            "aria-label",
-            minutes ? `Таймер сна: ${minutes} мин` : "Таймер сна: выключен",
-        );
-    }
-    if (!minutes) return;
-
-    sleepDeadline = Date.now() + minutes * 60_000;
-    sleepBaseVolume = el.audio.volume;
-    sleepBaseMuted = el.audio.muted;
-    tickSleep();
-    sleepTicker = setInterval(tickSleep, 1000);
-}
-
-function tickSleep() {
-    if (!sleepMinutes) return;
-    const left = sleepDeadline - Date.now();
-    if (left <= 0) {
-        el.audio.pause();
-        el.audio.volume = sleepBaseVolume;
-        el.audio.muted = sleepBaseMuted;
-        el.player.volume.value = String(Math.round(sleepBaseVolume * 100));
-        syncMuteUi();
-        setSleep(0);
-        toast("Таймер сна завершён");
-        return;
-    }
-    if (el.sleep.label) el.sleep.label.textContent = sleepText(left);
-    // fade the last 10 seconds down to silence before pausing
-    if (left <= 10_000) el.audio.volume = sleepBaseVolume * (left / 10_000);
-}
-
-/* random wave */
-let scanTicker = 0;
-
-function randomStation() {
-    const visible = visibleChannels();
-    const list = visible.length >= 2 ? visible : currentList();
-    if (!list.length) return;
-
-    let pick = list[Math.floor(Math.random() * list.length)];
-    if (list.length > 1 && pick.id === state.currentId) {
-        pick = list[(list.indexOf(pick) + 1) % list.length];
-    }
-
-    clearInterval(scanTicker);
-    document.body.classList.add("is-scanning");
-    let ticks = 0;
-    scanTicker = setInterval(() => {
-        setPlayerNow(`SCAN ${(87.5 + Math.random() * 20.5).toFixed(1)} MHz`);
-        if (++ticks >= 6) {
-            clearInterval(scanTicker);
-            scanTicker = 0;
-            document.body.classList.remove("is-scanning");
-            void playChannel(pick.id);
-        }
-    }, 40);
-}
-
-/* fullscreen zen receiver */
-let zenTicker = 0;
-let zenReturnFocus = null;
-
-function setZen(on) {
-    const open = Boolean(on);
-    const isOpen = document.body.classList.contains("is-zen");
-    if (open === isOpen) {
-        if (open) el.zen.exit.focus();
-        return;
-    }
-
-    document.body.classList.toggle("is-zen", open);
-    el.zen.root.hidden = !open;
-    // keep keyboard focus and screen readers out of the page under the overlay
-    for (const node of document.querySelectorAll(".topbar, main, .player, .footer")) {
-        node.inert = open;
-    }
-    el.deck.zen.setAttribute("aria-pressed", String(open));
-    el.zenBtn.setAttribute("aria-pressed", String(open));
-    clearInterval(zenTicker);
-    zenTicker = 0;
-
-    if (!open) {
-        if (zenReturnFocus?.isConnected) zenReturnFocus.focus();
-        zenReturnFocus = null;
-        return;
-    }
-
-    zenReturnFocus =
-        document.activeElement instanceof HTMLElement &&
-        document.activeElement !== document.body
-            ? document.activeElement
-            : el.zenBtn;
-    updateZenClock();
-    zenTicker = setInterval(updateZenClock, 1000);
-    startScope();
-    el.zen.exit.focus();
-}
-
-function updateZenClock() {
-    if (el.zen.clock) {
-        el.zen.clock.textContent = new Date().toLocaleTimeString("ru-RU", {
-            hour: "2-digit",
-            minute: "2-digit",
-        });
-    }
-    if (!el.zen.time) return;
-    const total = liveSince
-        ? Math.max(0, Math.floor((Date.now() - liveSince) / 1000))
-        : 0;
-    el.zen.time.textContent = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-}
-
-/** ?play=<id> — preselect the station once its list has rendered. */
-async function applyPlayParam() {
-    const id = state.playId;
-    if (!id) return;
-    if (!byId(id)) return;
-    state.playId = null;
-
-    await playChannel(id);
-    const card = el.grid.querySelector(
-        `.card[data-id="${CSS.escape(id)}"]`,
-    );
-    if (!card) return;
-    card.scrollIntoView({
-        block: "center",
-        behavior: reduceMotion.matches ? "auto" : "smooth",
-    });
-    card.classList.add("is-flash");
-    setTimeout(() => card.classList.remove("is-flash"), 1500);
 }
 
 /* ------------------------------------------------ events --- */
@@ -2389,7 +2385,6 @@ function bindEvents() {
         selectSource(input.value);
     });
 
-    // radio-browser queries the network — debounce the free-text search
     const rbSearch = debounce(() => {
         syncUrlAndTitle(true);
         if (state.source === "radiobrowser") void loadRb();
@@ -2397,6 +2392,7 @@ function bindEvents() {
 
     el.search.addEventListener("input", () => {
         state.query = el.search.value;
+        syncVibeChips();
         if (state.source === "radiobrowser") {
             rbSearch();
             return;
@@ -2406,8 +2402,14 @@ function bindEvents() {
         updatePlayButtons();
     });
 
+    el.vibes?.addEventListener("click", (event) => {
+        const btn = event.target.closest("button.vibe");
+        if (btn) toggleVibe(btn);
+    });
+
     el.rbTag.addEventListener("change", () => {
         state.rbTag = el.rbTag.value;
+        syncVibeChips();
         syncUrlAndTitle();
         void loadRb();
     });
@@ -2485,66 +2487,53 @@ function bindEvents() {
     el.copy.addEventListener("click", copyPlaylist);
     el.retry.addEventListener("click", reloadCurrent);
 
+    // deck events
+    el.deck.random.addEventListener("click", tuneRandom);
+    el.deck.zen.addEventListener("click", openZen);
+    el.deck.share.addEventListener("click", () => {
+        const channel = state.currentId ? byId(state.currentId) : null;
+        if (channel) void copyText(buildShareUrl(channel), "Ссылка на станцию скопирована");
+    });
+    el.deck.track.addEventListener("click", () => {
+        const t = currentTrackText();
+        if (t) void copyText(t, "Название трека скопировано");
+    });
+    el.deck.recent.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-copy-track]");
+        if (btn?.dataset.copyTrack) {
+            void copyText(btn.dataset.copyTrack, "Название трека скопировано");
+        }
+    });
+
+    // player events
     el.player.toggle.addEventListener("click", togglePlayback);
     el.player.prev.addEventListener("click", () => step(-1));
     el.player.next.addEventListener("click", () => step(1));
     el.player.fav.addEventListener("click", () => {
         if (state.currentId) toggleFavorite(state.currentId);
     });
-
-    // copy the current track from the player, the deck or the Zen view
-    el.player.now.addEventListener("click", () =>
-        copyCurrentTrack("Название трека скопировано"),
-    );
-    el.deck.track.addEventListener("click", () =>
-        copyCurrentTrack("Трек скопирован"),
-    );
-    el.zen.track.addEventListener("click", () =>
-        copyCurrentTrack("Трек скопирован"),
-    );
-
-    // random station + genre chips
-    el.randomStation.addEventListener("click", randomStation);
-    el.vibes.addEventListener("click", (event) => {
-        const chip = event.target.closest("button[data-tag]");
-        if (!chip) return;
-        const tag = chip.dataset.tag;
-        if (state.source === "radiobrowser") {
-            const next = state.rbTag === tag ? "" : tag;
-            state.rbTag = next;
-            if (next && ![...el.rbTag.options].some((o) => o.value === next)) {
-                el.rbTag.add(new Option(next, next));
-            }
-            el.rbTag.value = next;
-            syncUrlAndTitle();
-            void loadRb();
-            return;
-        }
-        const next = state.query.trim().toLowerCase() === tag ? "" : tag;
-        el.search.value = next;
-        state.query = next;
-        syncUrlAndTitle(true);
-        render();
-        updatePlayButtons();
+    el.player.sleepBtn.addEventListener("click", cycleSleepTimer);
+    el.player.zen.addEventListener("click", openZen);
+    el.player.now.addEventListener("click", () => {
+        const t = currentTrackText();
+        if (t) void copyText(t, "Название трека скопировано");
     });
 
-    // sleep timer cycle: off → 15 → 30 → 60 → off
-    el.sleep.btn.addEventListener("click", () => {
-        const index = SLEEP_STEPS.indexOf(sleepMinutes);
-        setSleep(SLEEP_STEPS[(index + 1) % SLEEP_STEPS.length]);
+    // zen receiver events
+    el.zen.close.addEventListener("click", closeZen);
+    el.zen.dialog.addEventListener("click", (event) => {
+        if (event.target === el.zen.dialog) closeZen();
     });
-
-    // Zen receiver
-    el.zenBtn.addEventListener("click", () => setZen(true));
-    el.deck.zen.addEventListener("click", () =>
-        setZen(!document.body.classList.contains("is-zen")),
-    );
-    el.zen.exit.addEventListener("click", () => setZen(false));
+    el.zen.random.addEventListener("click", tuneRandom);
     el.zen.prev.addEventListener("click", () => step(-1));
-    el.zen.next.addEventListener("click", () => step(1));
     el.zen.toggle.addEventListener("click", togglePlayback);
+    el.zen.next.addEventListener("click", () => step(1));
     el.zen.fav.addEventListener("click", () => {
         if (state.currentId) toggleFavorite(state.currentId);
+    });
+    el.zen.track.addEventListener("click", () => {
+        const t = currentTrackText();
+        if (t) void copyText(t, "Название трека скопировано");
     });
 
     // station detail dialog
@@ -2571,31 +2560,42 @@ function bindEvents() {
         if (url) void copyText(url, "Ссылка на поток скопирована");
         else toast("Ссылка на поток недоступна", true);
     });
+    el.station.share.addEventListener("click", () => {
+        if (!stationDetailsId) return;
+        const channel = byId(stationDetailsId);
+        if (channel) void copyText(buildShareUrl(channel), "Ссылка на станцию скопирована");
+    });
 
+    // audio telemetry
+    el.audio.addEventListener("loadstart", () => {
+        if (state.currentId && !el.audio.paused) setStreamStatus("buffering");
+    });
+    el.audio.addEventListener("waiting", () => {
+        if (state.currentId && !el.audio.paused) setStreamStatus("buffering");
+    });
     el.audio.addEventListener("play", () => {
         state.playing = true;
+        setStreamStatus("buffering");
         updatePlayButtons();
         refreshNowPlaying();
     });
-    el.audio.addEventListener("waiting", () => setStreamState("buffering"));
-    el.audio.addEventListener("loadstart", () => setStreamState("buffering"));
     el.audio.addEventListener("playing", () => {
         failedAttempts = 0;
         state.playing = true;
-        setStreamState("live");
+        setStreamStatus("live");
         updatePlayButtons();
+        syncDeckAndZen();
     });
     el.audio.addEventListener("pause", () => {
         state.playing = false;
-        setStreamState("idle");
+        setStreamStatus(state.currentId ? "paused" : "idle");
         updatePlayButtons();
         clearTimeout(nowPlayingTimer);
     });
-    el.audio.addEventListener("ended", () => setStreamState("idle"));
     el.audio.addEventListener("error", () => {
         if (!el.audio.currentSrc) return;
         state.playing = false;
-        setStreamState("idle");
+        setStreamStatus("paused");
         updatePlayButtons();
 
         const channel = byId(state.currentId);
@@ -2630,6 +2630,7 @@ function bindEvents() {
 
     el.player.volume.addEventListener("input", () => {
         const value = Number(el.player.volume.value) / 100;
+        state.userVolume = value;
         el.audio.volume = value;
         el.audio.muted = value === 0;
         syncMuteUi();
@@ -2641,21 +2642,9 @@ function bindEvents() {
         syncMuteUi();
     });
 
-    // global hotkeys — ignored while typing or while the station dialog is open
+    // global hotkeys
     document.addEventListener("keydown", (event) => {
         if (el.station.dialog.open) return;
-
-        // Esc / Z close the Zen receiver before anything else
-        if (document.body.classList.contains("is-zen")) {
-            if (event.key === "Escape" || event.key.toLowerCase() === "z") {
-                event.preventDefault();
-                setZen(false);
-                return;
-            }
-            // don't let "/" or other shortcuts reach the inert page behind
-            if (event.code !== "Space" && event.key !== "ArrowLeft" && event.key !== "ArrowRight")
-                return;
-        }
 
         if (
             event.key === "Escape" &&
@@ -2674,25 +2663,26 @@ function bindEvents() {
             (target.matches("input, textarea, select") || target.isContentEditable);
         if (typing || event.defaultPrevented) return;
 
-        if (event.key === "/") {
+        if (event.key === "/" && !el.zen.dialog.open) {
             event.preventDefault();
             el.search.focus();
             el.search.select();
             return;
         }
 
-        if (event.key.toLowerCase() === "z") {
+        if (event.code === "KeyR" && !event.metaKey && !event.ctrlKey && !event.altKey) {
             event.preventDefault();
-            setZen(true);
-            return;
-        }
-        if (event.key.toLowerCase() === "r") {
-            event.preventDefault();
-            randomStation();
+            tuneRandom();
             return;
         }
 
-        // keep native activation of buttons/links/role=button cards working
+        if (event.code === "KeyZ" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+            event.preventDefault();
+            if (el.zen.dialog.open) closeZen();
+            else openZen();
+            return;
+        }
+
         if (event.code === "Space") {
             if (target instanceof Element && target.closest("button, a, [role='button']"))
                 return;
@@ -2728,7 +2718,7 @@ function bindEvents() {
             );
             navigator.mediaSession.setActionHandler("nexttrack", () => step(1));
         } catch {
-            /* some browsers throw on unsupported actions */
+            /* ignore */
         }
     }
 }
@@ -2742,7 +2732,6 @@ function init() {
     const savedKind = localStorage.getItem(KIND_KEY);
     if (savedKind && KINDS[savedKind]) state.kind = savedKind;
 
-    // URL parameters override localStorage so direct links to genres/sources work
     readUrlState();
 
     const kindInput = el.kinds.querySelector(`input[value="${state.kind}"]`);
@@ -2758,6 +2747,7 @@ function init() {
     const volume = Number.isFinite(savedVolume)
         ? Math.min(Math.max(savedVolume, 0), 1)
         : 0.8;
+    state.userVolume = volume;
     el.audio.volume = volume;
     el.player.volume.value = String(Math.round(volume * 100));
     el.audio.muted = volume === 0;
@@ -2767,7 +2757,8 @@ function init() {
     loadFavorites();
     bindEvents();
     setView(localStorage.getItem(VIEW_KEY) === "bento" ? "bento" : "list");
-    setStreamState("idle");
+    setStreamStatus("idle");
+    syncDeckAndZen();
     applySourceChrome();
     updateDocumentTitle();
     updateStats();
@@ -2778,6 +2769,7 @@ function init() {
         state.loading = false;
         render();
         resolveAll(state.favorites);
+        void consumePendingPlay();
     } else {
         void loadChannels();
     }

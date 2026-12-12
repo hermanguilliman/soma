@@ -88,7 +88,7 @@
     <a class="brand" href="./">
       <span class="brand__eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="brand__name">Guilliman's <span class="brand__name-acc">Radio</span></span>
-      <span class="brand__badge">v2.0</span>
+      <span class="brand__badge">v2.1</span>
     </a>
     <nav class="topbar__nav" aria-label="Навигация">
       <a class="topbar__link" href="https://guilliman.ru/" target="_blank" rel="noopener">Все проекты ↗</a>
@@ -97,7 +97,7 @@
 
   <main>
     <div class="pagehead">
-      <span class="pagehead__eyebrow">Online Player &amp; M3U8 Builder</span>
+      <span class="pagehead__eyebrow">Lab Receiver // Online Player &amp; M3U8 Builder</span>
       <h1 id="pageTitle">Плейлист SomaFM</h1>
       <p class="stats" id="stats">
         <span><b id="statChannels">—</b>&nbsp;станций</span>
@@ -107,6 +107,59 @@
         <span><b id="statStreams">—</b>&nbsp;потоков готово</span>
       </p>
     </div>
+
+    <!-- Дека тюнера (состояние приёмника, текущий трек, история и спектр) -->
+    <section class="deck" id="deck" aria-label="Тюнер эфира">
+      <div class="deck__glow" id="deckGlow" aria-hidden="true"></div>
+
+      <div class="deck__main">
+        <div class="deck__cover">
+          <img id="deckLogo" alt="" width="64" height="64" hidden>
+          <span class="deck__fallback" id="deckFallback" aria-hidden="true">◉</span>
+        </div>
+
+        <div class="deck__body">
+          <div class="deck__telemetry">
+            <span class="deck__status" id="deckStatus">STANDBY</span>
+            <span class="deck__format" id="deckFormat">—</span>
+            <span class="deck__timer" id="deckTimer" hidden>00:00</span>
+          </div>
+
+          <h2 class="deck__title" id="deckTitle">Приёмник готов к работе</h2>
+          <p class="deck__desc" id="deckDesc">Выберите станцию из каталога ниже или поймайте случайную волну</p>
+
+          <div class="deck__track-row" id="deckTrackRow" hidden>
+            <button type="button" class="deck__track" id="deckTrack" title="Нажмите, чтобы скопировать название трека">
+              <span class="deck__track-label">TRACK</span>
+              <span class="deck__track-text" id="deckTrackText">—</span>
+            </button>
+            <a class="deck__find" id="deckFind" href="#" target="_blank" rel="noopener" hidden
+              title="Найти трек на YouTube">Найти ↗</a>
+          </div>
+
+          <div class="deck__recent" id="deckRecent" hidden></div>
+        </div>
+      </div>
+
+      <div class="deck__side">
+        <canvas class="deck__scope" id="deckScope" width="160" height="44" aria-hidden="true"></canvas>
+        <div class="deck__actions">
+          <button type="button" class="btn btn--accent-soft" id="deckRandom" title="Случайная станция (R)">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2 5h2.5l6 6H14m0 0-2-2m2 2-2 2M2 11h2.5l1.8-1.8M9.7 6.8 10.5 5H14m0 0-2-2m2 2-2 2" fill="none"
+                stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Случайная</span>
+          </button>
+          <button type="button" class="btn btn--ghost" id="deckShare" hidden title="Скопировать ссылку на станцию">
+            Поделиться
+          </button>
+          <button type="button" class="btn btn--ghost" id="deckZen" hidden title="Режим настольного приёмника (Z)">
+            Приёмник
+          </button>
+        </div>
+      </div>
+    </section>
 
     <fieldset class="sources" id="sources">
       <legend class="visually-hidden">Источник станций</legend>
@@ -172,9 +225,6 @@
         <span class="ctl__status panel__status is-busy" id="statusLine">Загрузка каналов…</span>
 
         <div class="ctl__actions">
-          <button type="button" class="btn btn--ghost" id="randomStation" title="Случайная станция (R)">
-            <span aria-hidden="true">🎲</span> Случайная
-          </button>
           <button type="button" class="btn btn--primary" id="download" disabled>
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M8 1v9m0 0 3.5-3.5M8 10 4.5 6.5M2 13h12" fill="none" stroke="currentColor" stroke-width="1.7"
@@ -206,61 +256,33 @@
       </div>
       <div class="view-switch" id="viewSwitch" role="group" aria-label="Вид списка">
         <button type="button" data-view="list" aria-pressed="true" title="Таблица" aria-label="Вид таблицей">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
         </button>
         <button type="button" data-view="bento" aria-pressed="false" title="Карточки" aria-label="Вид карточками">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1" fill="currentColor"/><rect x="9" y="2" width="5" height="5" rx="1" fill="currentColor"/><rect x="2" y="9" width="5" height="5" rx="1" fill="currentColor"/><rect x="9" y="9" width="5" height="5" rx="1" fill="currentColor"/></svg>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="2" width="5" height="5" rx="1" fill="currentColor" />
+            <rect x="9" y="2" width="5" height="5" rx="1" fill="currentColor" />
+            <rect x="2" y="9" width="5" height="5" rx="1" fill="currentColor" />
+            <rect x="9" y="9" width="5" height="5" rx="1" fill="currentColor" />
+          </svg>
         </button>
       </div>
       <span class="count" id="count">—</span>
     </section>
 
     <div class="vibes" id="vibes" role="group" aria-label="Быстрые жанры">
-      <button type="button" class="vibe" data-tag="ambient" aria-pressed="false">ambient</button>
-      <button type="button" class="vibe" data-tag="synthwave" aria-pressed="false">synthwave</button>
-      <button type="button" class="vibe" data-tag="chillout" aria-pressed="false">chillout</button>
-      <button type="button" class="vibe" data-tag="lofi" aria-pressed="false">lofi</button>
-      <button type="button" class="vibe" data-tag="jazz" aria-pressed="false">jazz</button>
-      <button type="button" class="vibe" data-tag="electronic" aria-pressed="false">electronic</button>
-      <button type="button" class="vibe" data-tag="rock" aria-pressed="false">rock</button>
-      <button type="button" class="vibe" data-tag="classical" aria-pressed="false">classical</button>
+      <span class="vibes__label" aria-hidden="true">VIBE //</span>
+      <button type="button" class="vibe" data-tag="ambient" data-soma="ambient" aria-pressed="false">ambient</button>
+      <button type="button" class="vibe" data-tag="chillout" data-soma="chill" aria-pressed="false">chillout</button>
+      <button type="button" class="vibe" data-tag="electronic" data-soma="electronic" aria-pressed="false">electronic</button>
+      <button type="button" class="vibe" data-tag="downtempo" data-soma="downtempo" aria-pressed="false">downtempo</button>
+      <button type="button" class="vibe" data-tag="synthwave" data-soma="synth" aria-pressed="false">synthwave</button>
+      <button type="button" class="vibe" data-tag="jazz" data-soma="jazz" aria-pressed="false">jazz</button>
+      <button type="button" class="vibe" data-tag="rock" data-soma="rock" aria-pressed="false">rock</button>
+      <button type="button" class="vibe" data-tag="classical" data-soma="space" aria-pressed="false">classical / space</button>
     </div>
-
-    <section class="deck" id="deck" data-stream="idle" aria-label="Сейчас в эфире" hidden>
-      <div class="deck__station">
-        <span class="deck__cover">
-          <img id="deckLogo" alt="" width="64" height="64" hidden>
-          <span class="deck__cover-fallback" id="deckFallback" aria-hidden="true">◉</span>
-        </span>
-        <div class="deck__meta">
-          <span class="deck__status" id="deckStatus">PAUSED</span>
-          <b class="deck__name" id="deckTitle">—</b>
-          <span class="deck__desc" id="deckDesc">—</span>
-          <span class="deck__format" id="deckFormat">—</span>
-        </div>
-      </div>
-
-      <div class="deck__now">
-        <div class="deck__trackrow">
-          <button type="button" class="deck__track is-empty" id="deckTrack" title="Скопировать трек">—</button>
-          <a class="deck__find" id="deckFind" href="https://music.youtube.com/" target="_blank" rel="noopener"
-            aria-label="Найти трек на YouTube Music">↗ Найти</a>
-        </div>
-        <ol class="deck__recent" id="deckRecent" aria-label="Предыдущие треки"></ol>
-      </div>
-
-      <div class="deck__side">
-        <canvas class="deck__scope" id="deckScope" width="140" height="36" aria-hidden="true"></canvas>
-        <button type="button" class="btn btn--ghost deck__zen" id="deckZen" title="Режим приёмника (Z)"
-          aria-pressed="false">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" stroke-width="1.6"
-              stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          Zen / Приёмник
-        </button>
-      </div>
-    </section>
 
     <section class="stations" aria-label="Станции">
       <div class="tablehead" id="tablehead">
@@ -333,8 +355,8 @@
       <span class="hotkeys-bar__item"><kbd>Space</kbd> плей / пауза</span>
       <span class="hotkeys-bar__item"><kbd>←</kbd><kbd>→</kbd> станция</span>
       <span class="hotkeys-bar__item"><kbd>R</kbd> случайная</span>
-      <span class="hotkeys-bar__item"><kbd>Z</kbd> режим приёмника</span>
-      <span class="hotkeys-bar__item"><kbd>Esc</kbd> сброс поиска</span>
+      <span class="hotkeys-bar__item"><kbd>Z</kbd> приёмник</span>
+      <span class="hotkeys-bar__item"><kbd>Esc</kbd> сброс</span>
     </div>
   </main>
 
@@ -348,16 +370,12 @@
     <nav class="footer__links" aria-label="Другие проекты Guilliman's Lab">
       <span>Другие инструменты <a href="https://guilliman.ru/">Guilliman's Lab</a>:</span>
       <a href="https://blog.guilliman.ru/" target="_blank" rel="noopener">Блог</a> ·
-      <a href="https://input.guilliman.ru/" target="_blank" rel="noopener">Тест клавиатуры и
-        мыши</a> ·
+      <a href="https://input.guilliman.ru/" target="_blank" rel="noopener">Тест клавиатуры и мыши</a> ·
       <a href="https://stl.guilliman.ru/" target="_blank" rel="noopener">3D-просмотр STL</a> ·
-      <a href="https://password.guilliman.ru/" target="_blank" rel="noopener">Генератор
-        паролей</a> ·
+      <a href="https://password.guilliman.ru/" target="_blank" rel="noopener">Генератор паролей</a> ·
       <a href="https://md.guilliman.ru/" target="_blank" rel="noopener">HTML в Markdown</a> ·
-      <a href="https://keytag.guilliman.ru/" target="_blank" rel="noopener">Бирки для ключей</a>
-      ·
-      <a href="https://tartan.guilliman.ru/" target="_blank" rel="noopener">Генератор
-        тартана</a> ·
+      <a href="https://keytag.guilliman.ru/" target="_blank" rel="noopener">Бирки для ключей</a> ·
+      <a href="https://tartan.guilliman.ru/" target="_blank" rel="noopener">Генератор тартана</a> ·
       <a href="https://walgen.guilliman.ru/" target="_blank" rel="noopener">Генератор обоев</a>
     </nav>
 
@@ -370,7 +388,8 @@
       <span class="player__fallback" id="playerFallback" aria-hidden="true">◉</span>
       <div class="player__text">
         <b id="playerTitle">Выберите станцию</b>
-        <button type="button" class="player__now" id="playerNow" aria-live="polite" title="Скопировать трек">Прямой эфир</button>
+        <button type="button" class="player__now" id="playerNow" aria-live="polite"
+          title="Нажмите, чтобы скопировать трек">Прямой эфир</button>
       </div>
       <span class="player__eq" id="playerEq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
     </div>
@@ -399,21 +418,15 @@
     </div>
 
     <div class="player__side">
-      <button type="button" class="sleep-btn" id="sleepBtn" aria-label="Таймер сна: выключен" title="Таймер сна">
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M13.2 9.3A5.6 5.6 0 0 1 6.7 2.8 5.6 5.6 0 1 0 13.2 9.3z" fill="none" stroke="currentColor"
-            stroke-width="1.5" stroke-linejoin="round" />
-        </svg>
-        <span class="sleep-btn__label" id="sleepLabel" hidden>15:00</span>
-      </button>
-      <button type="button" class="iconbtn" id="zenBtn" aria-label="Режим приёмника" title="Режим приёмника (Z)"
-        aria-pressed="false">
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" stroke-width="1.6"
-            stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
       <span class="player__format" id="playerFormat" title="Формат потока">—</span>
+      <button type="button" class="iconbtn sleepbtn" id="sleepBtn" aria-label="Таймер сна" aria-pressed="false"
+        title="Таймер сна (15 / 30 / 60 мин)">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M11.8 10.6A5.2 5.2 0 0 1 6.4 2.4a5.4 5.4 0 1 0 7.2 7.2c-.6.4-1.2.8-1.8 1z" fill="none"
+            stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" />
+        </svg>
+        <span class="sleepbtn__time" id="sleepLabel" hidden></span>
+      </button>
       <button type="button" class="iconbtn" id="mute" aria-label="Выключить звук">
         <svg class="i-vol" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M2 6h2.5L8 3v10L4.5 10H2z" />
@@ -432,52 +445,13 @@
           <path d="M8 1.6l1.9 3.85 4.25.62-3.07 3 .72 4.23L8 11.3l-3.8 2 .72-4.23-3.07-3 4.25-.62z" />
         </svg>
       </button>
-    </div>
-  </div>
-
-  <div class="zen" id="zenView" role="dialog" aria-modal="true" aria-label="Режим приёмника" hidden>
-    <div class="zen__cover">
-      <img id="zenLogo" alt="" width="220" height="220" hidden>
-      <span class="zen__fallback" id="zenFallback" aria-hidden="true">◉</span>
-    </div>
-    <div class="zen__head">
-      <span class="zen__status" id="zenStatus">PAUSED</span>
-      <h2 class="zen__title" id="zenTitle">—</h2>
-    </div>
-    <button type="button" class="zen__track is-empty" id="zenTrack" title="Скопировать трек">—</button>
-    <canvas class="zen__scope" id="zenScope" width="640" height="120" aria-hidden="true"></canvas>
-    <div class="zen__meters" aria-hidden="true">
-      <span><span class="zen__meter-label">В эфире</span> <b id="zenTime">00:00</b></span>
-      <span><span class="zen__meter-label">Часы</span> <b id="zenClock">00:00</b></span>
-    </div>
-    <div class="zen__controls">
-      <button type="button" class="zen__btn" id="zenPrev" aria-label="Предыдущая станция" disabled>
+      <button type="button" class="iconbtn player__zen" id="playerZen" aria-label="Режим настольного приёмника"
+        title="Режим приёмника (Z)" disabled>
         <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M12.5 3v10L5.5 8zM4 3v10" fill="none" stroke="currentColor" stroke-width="1.7"
-            stroke-linejoin="round" />
+          <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
-      <button type="button" class="zen__btn zen__btn--main" id="zenToggle" aria-label="Воспроизвести" disabled>
-        <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4.5 2.8v10.4L13.5 8z" />
-        </svg>
-        <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4.5 3h2.6v10H4.5zM8.9 3h2.6v10H8.9z" />
-        </svg>
-      </button>
-      <button type="button" class="zen__btn" id="zenNext" aria-label="Следующая станция" disabled>
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M3.5 3v10l7-5zM12 3v10" fill="none" stroke="currentColor" stroke-width="1.7"
-            stroke-linejoin="round" />
-        </svg>
-      </button>
-      <button type="button" class="zen__btn" id="zenFav" aria-pressed="false"
-        aria-label="Добавить в любимое" disabled>
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 1.6l1.9 3.85 4.25.62-3.07 3 .72 4.23L8 11.3l-3.8 2 .72-4.23-3.07-3 4.25-.62z" />
-        </svg>
-      </button>
-      <button type="button" class="zen__btn zen__btn--exit" id="zenExit">Exit Zen</button>
     </div>
   </div>
 
@@ -503,10 +477,79 @@
     <div class="station-detail__actions">
       <button type="button" class="btn btn--primary" id="detailPlay">Слушать</button>
       <button type="button" class="btn btn--ghost" id="detailFav" aria-pressed="false">В любимое</button>
-      <button type="button" class="btn btn--ghost" id="detailCopy">Копировать ссылку на поток</button>
+      <button type="button" class="btn btn--ghost" id="detailCopy">Копировать поток</button>
+      <button type="button" class="btn btn--ghost" id="detailShare">Ссылка</button>
       <a class="btn btn--ghost" id="detailHomepage" rel="noopener" target="_blank" hidden>Сайт станции</a>
     </div>
   </dialog>
+
+  <!-- Полноэкранный режим настольного радиоприёмника (Zen / Radio Stand) -->
+  <dialog class="zen" id="zenDialog" aria-labelledby="zenTitle">
+    <div class="zen__ambient" id="zenAmbient" aria-hidden="true"></div>
+    <div class="zen__shell">
+      <header class="zen__top">
+        <div class="zen__telemetry">
+          <span class="deck__status" id="zenStatus">ON AIR</span>
+          <span class="deck__format" id="zenFormat">—</span>
+          <span class="deck__timer" id="zenTimer">00:00</span>
+        </div>
+        <div class="zen__right">
+          <span class="zen__clock" id="zenClock">00:00</span>
+          <button type="button" class="iconbtn" id="zenClose" aria-label="Выйти из режима приёмника" title="Закрыть (Esc / Z)">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="zen__stage">
+        <div class="zen__art">
+          <img id="zenLogo" alt="" width="220" height="220" hidden>
+          <span class="zen__fallback" id="zenFallback" aria-hidden="true">◉</span>
+        </div>
+        <h2 class="zen__title" id="zenTitle">—</h2>
+        <p class="zen__desc" id="zenDesc">—</p>
+        <button type="button" class="zen__track" id="zenTrack" title="Нажмите, чтобы скопировать трек">—</button>
+        <canvas class="zen__scope" id="zenScope" width="380" height="68" aria-hidden="true"></canvas>
+      </div>
+
+      <div class="zen__controls">
+        <button type="button" class="iconbtn" id="zenRandom" aria-label="Случайная станция" title="Случайная (R)">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2 5h2.5l6 6H14m0 0-2-2m2 2-2 2M2 11h2.5l1.8-1.8M9.7 6.8 10.5 5H14m0 0-2-2m2 2-2 2" fill="none"
+              stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <button type="button" class="iconbtn" id="zenPrev" aria-label="Предыдущая станция">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M12.5 3v10L5.5 8zM4 3v10" fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linejoin="round" />
+          </svg>
+        </button>
+        <button type="button" class="iconbtn iconbtn--main" id="zenToggle" aria-label="Пауза">
+          <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4.5 2.8v10.4L13.5 8z" />
+          </svg>
+          <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4.5 3h2.6v10H4.5zM8.9 3h2.6v10H8.9z" />
+          </svg>
+        </button>
+        <button type="button" class="iconbtn" id="zenNext" aria-label="Следующая станция">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3.5 3v10l7-5zM12 3v10" fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linejoin="round" />
+          </svg>
+        </button>
+        <button type="button" class="iconbtn" id="zenFav" aria-pressed="false" aria-label="В любимое">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 1.6l1.9 3.85 4.25.62-3.07 3 .72 4.23L8 11.3l-3.8 2 .72-4.23-3.07-3 4.25-.62z" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
   <audio id="audio" preload="none"></audio>
 
   <script src="assets/app.js" defer></script>
