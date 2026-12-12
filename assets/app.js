@@ -1695,12 +1695,12 @@ function setStreamStatus(next) {
     document.body.dataset.stream = next;
     const label =
         next === "live"
-            ? "ON AIR"
+            ? "В ЭФИРЕ"
             : next === "buffering"
-              ? "SYNCING"
+              ? "ПОДКЛЮЧЕНИЕ"
               : next === "paused"
-                ? "PAUSED"
-                : "STANDBY";
+                ? "ПАУЗА"
+                : "ОЖИДАНИЕ";
     if (el.deck.status) el.deck.status.textContent = label;
     if (el.zen.status) el.zen.status.textContent = label;
     wakeScopes();
@@ -2018,7 +2018,7 @@ function tuneRandom() {
     let stepIdx = 0;
     const sweep = () => {
         if (stepIdx < freqs.length) {
-            el.deck.title.textContent = `TUNING ${freqs[stepIdx]} MHz…`;
+            el.deck.title.textContent = `НАСТРОЙКА ${freqs[stepIdx]} МГц…`;
             stepIdx += 1;
             tuningTimer = setTimeout(sweep, 55);
         } else {
