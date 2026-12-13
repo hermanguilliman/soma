@@ -473,6 +473,7 @@
         <button type="button" data-noise="brown" aria-pressed="false">Коричневый</button>
         <button type="button" data-noise="white" aria-pressed="false">Белый</button>
         <button type="button" data-noise="surf" aria-pressed="false">Прибой</button>
+        <button type="button" data-noise="womb" aria-pressed="false">В утробе</button>
       </div>
       <div class="noise-pop__row">
         <label class="noise-pop__label" for="noiseVolume">Громкость</label>
@@ -484,10 +485,16 @@
         <input type="range" class="noise-range" id="noiseTone" min="0" max="100" value="65">
         <output class="noise-pop__val" id="noiseToneVal" for="noiseTone">3.0 кГц</output>
       </div>
+      <div class="noise-pop__row" id="noiseBpmRow" hidden>
+        <label class="noise-pop__label" for="noiseBpm">Частота</label>
+        <input type="range" class="noise-range" id="noiseBpm" min="50" max="120" step="1" value="64"
+          aria-label="Частота сердцебиения, ударов в минуту">
+        <output class="noise-pop__val" id="noiseBpmVal" for="noiseBpm">64 BPM</output>
+      </div>
       <div class="noise-pop__foot">
         <p class="noise-pop__hint">Звучит отдельно или поверх радио · гаснет по таймеру сна</p>
         <button type="button" class="noise-pop__reset" id="noiseReset"
-          aria-label="Сбросить громкость и тембр шума">Сброс</button>
+          aria-label="Сбросить настройки шума">Сброс</button>
       </div>
     </div>
   </div>

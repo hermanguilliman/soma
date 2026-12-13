@@ -178,9 +178,10 @@ const state = {
     userVolume: 0.8,
     noise: {
         active: false,
-        type: "pink", // pink | brown | white | surf
+        type: "pink", // pink | brown | white | surf | womb
         volume: 0.35,
         tone: 0.65,
+        bpm: 64, // частота сердцебиения для womb, 50..120
     },
     sleepTotalMin: 0,
     sleepRemaining: 0,
@@ -280,6 +281,9 @@ const el = {
         noiseVolumeVal: $("noiseVolumeVal"),
         noiseTone: $("noiseTone"),
         noiseToneVal: $("noiseToneVal"),
+        noiseBpmRow: $("noiseBpmRow"),
+        noiseBpm: $("noiseBpm"),
+        noiseBpmVal: $("noiseBpmVal"),
         noiseReset: $("noiseReset"),
         zen: $("playerZen"),
     },
@@ -1786,7 +1790,8 @@ function drawScopeCanvas(canvas, bars, peaks, dt, mode, vol, spectrum) {
             const index = spectrum?.length
                 ? Math.min(spectrum.length - 1, Math.floor((i / n) * spectrum.length))
                 : 0;
-            target = Math.max(0.08, spectrum ? spectrum[index] : 0);
+            // Без искусственного пола: при mute/тишине столбики плавно уходят в ноль.
+            target = spectrum ? spectrum[index] : 0;
             moving = true;
         }
 
@@ -2066,6 +2071,7 @@ const NOISE_LABELS = {
     brown: "Коричневый шум",
     white: "Белый шум",
     surf: "Прибой",
+    womb: "Сердцебиение в утробе",
 };
 
 function noiseToneText(tone) {
@@ -2084,6 +2090,9 @@ function loadNoisePrefs() {
         if (Number.isFinite(raw.tone)) {
             state.noise.tone = Math.min(1, Math.max(0, raw.tone));
         }
+        if (Number.isFinite(raw.bpm)) {
+            state.noise.bpm = Math.min(120, Math.max(50, Math.round(raw.bpm)));
+        }
     } catch {
         /* ignore */
     }
@@ -2097,6 +2106,7 @@ function saveNoisePrefs() {
                 type: state.noise.type,
                 volume: state.noise.volume,
                 tone: state.noise.tone,
+                bpm: state.noise.bpm,
             }),
         );
     } catch {
@@ -2130,6 +2140,9 @@ function syncNoiseUi() {
     el.player.noiseVolumeVal.textContent = `${Math.round(state.noise.volume * 100)}%`;
     el.player.noiseTone.value = String(Math.round(state.noise.tone * 100));
     el.player.noiseToneVal.textContent = noiseToneText(state.noise.tone);
+    el.player.noiseBpmRow.hidden = !(active && state.noise.type === "womb");
+    el.player.noiseBpm.value = String(state.noise.bpm);
+    el.player.noiseBpmVal.textContent = `${state.noise.bpm} BPM`;
     document.body.classList.toggle("is-noise", active);
 }
 
@@ -2141,7 +2154,7 @@ function setNoisePopover(open) {
 function startNoise(kind = state.noise.type) {
     const nextType = NOISE_LABELS[kind] ? kind : "pink";
     const engine = window.NoiseEngine;
-    if (!engine || !engine.start(nextType)) {
+    if (!engine || !engine.start(nextType, state.noise.bpm)) {
         toast("Генератор шума недоступен в этом браузере", true);
         return;
     }
@@ -2870,13 +2883,29 @@ function bindEvents() {
         syncNoiseGain();
         saveNoisePrefs();
     });
+    // Буфер womb пересобирается, поэтому применяем BPM после паузы в перетаскивании.
+    let noiseBpmTimer = 0;
+    el.player.noiseBpm.addEventListener("input", () => {
+        state.noise.bpm = Math.min(
+            120,
+            Math.max(50, Math.round(Number(el.player.noiseBpm.value) || 64)),
+        );
+        syncNoiseUi();
+        saveNoisePrefs();
+        clearTimeout(noiseBpmTimer);
+        noiseBpmTimer = setTimeout(() => {
+            window.NoiseEngine?.setBpm(state.noise.bpm);
+        }, 160);
+    });
     el.player.noiseReset.addEventListener("click", () => {
         state.noise.volume = 0.35;
         state.noise.tone = 0.65;
+        state.noise.bpm = 64;
         syncNoiseUi();
         syncNoiseGain();
+        window.NoiseEngine?.setBpm(state.noise.bpm);
         saveNoisePrefs();
-        toast("Громкость и тембр шума сброшены");
+        toast("Настройки шума сброшены");
     });
     el.player.zen.addEventListener("click", openZen);
     el.player.now.addEventListener("click", () => {
