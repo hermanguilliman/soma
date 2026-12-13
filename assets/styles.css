@@ -337,6 +337,17 @@ body.is-playing .deck__cover {
   animation: blink .6s var(--ease) infinite;
 }
 
+body.is-noise-solo .deck__status {
+  border-color: rgba(201, 242, 75, .35);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+body.is-noise-solo .deck__status::before {
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: blink 1.4s var(--ease) infinite;
+}
+
 .deck__format,
 .deck__timer {
   padding: 2px 7px;
@@ -1403,6 +1414,117 @@ body.is-muted #mute { color: var(--text); }
   font-variant-numeric: tabular-nums;
 }
 
+/* --------------------------------------------- эфирный фон --- */
+
+.noisebtn[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.noise-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
+  z-index: 60;
+  width: min(320px, calc(100vw - 24px));
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-l);
+  background: rgba(17, 17, 21, .92);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  backdrop-filter: blur(20px) saturate(1.4);
+  box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .75);
+  animation: noise-pop .18s var(--ease);
+}
+
+@keyframes noise-pop {
+  from { opacity: 0; translate: 0 6px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+.noise-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.noise-pop__title {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .14em;
+}
+
+.noise-pop__badge {
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 99px;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: .08em;
+}
+.noise-pop__badge.is-on {
+  border-color: rgba(201, 242, 75, .45);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.noise-pop__modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.noise-pop__modes button {
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .03);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color var(--dur-fast), background var(--dur-fast), border-color var(--dur-fast);
+}
+.noise-pop__modes button:hover {
+  border-color: rgba(255, 255, 255, .3);
+  color: var(--text);
+}
+.noise-pop__modes button[aria-pressed="true"] {
+  border-color: rgba(201, 242, 75, .45);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.noise-pop__row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.noise-pop__label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.noise-pop__val {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.noise-pop__hint {
+  margin: 12px 0 0;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .player__eq {
   display: inline-flex;
   align-items: flex-end;
@@ -1418,13 +1540,17 @@ body.is-muted #mute { color: var(--text); }
   background: var(--line-strong);
   transition: background .35s var(--ease);
 }
-body.is-playing .player__eq i {
+body.is-playing .player__eq i,
+body.is-noise .player__eq i {
   background: var(--accent);
   animation: eqwave 1.05s var(--ease) infinite;
 }
-body.is-playing .player__eq i:nth-child(2) { animation-delay: .18s; }
-body.is-playing .player__eq i:nth-child(3) { animation-delay: .36s; }
-body.is-playing .player__eq i:nth-child(4) { animation-delay: .54s; }
+body.is-playing .player__eq i:nth-child(2),
+body.is-noise .player__eq i:nth-child(2) { animation-delay: .18s; }
+body.is-playing .player__eq i:nth-child(3),
+body.is-noise .player__eq i:nth-child(3) { animation-delay: .36s; }
+body.is-playing .player__eq i:nth-child(4),
+body.is-noise .player__eq i:nth-child(4) { animation-delay: .54s; }
 
 @keyframes eqwave {
   0%, 100% { height: 4px; }
@@ -1432,7 +1558,8 @@ body.is-playing .player__eq i:nth-child(4) { animation-delay: .54s; }
   60% { height: 9px; }
 }
 
-#volume {
+#volume,
+.noise-range {
   -webkit-appearance: none;
   appearance: none;
   width: 96px;
@@ -1440,12 +1567,15 @@ body.is-playing .player__eq i:nth-child(4) { animation-delay: .54s; }
   background: transparent;
   cursor: pointer;
 }
-#volume::-webkit-slider-runnable-track {
+.noise-range { width: 100%; }
+#volume::-webkit-slider-runnable-track,
+.noise-range::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 99px;
   background: var(--surface-3);
 }
-#volume::-webkit-slider-thumb {
+#volume::-webkit-slider-thumb,
+.noise-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 14px;
@@ -1456,13 +1586,16 @@ body.is-playing .player__eq i:nth-child(4) { animation-delay: .54s; }
   box-shadow: 0 1px 4px rgba(0, 0, 0, .55);
   transition: transform .15s var(--ease);
 }
-#volume:active::-webkit-slider-thumb { transform: scale(1.25); }
-#volume::-moz-range-track {
+#volume:active::-webkit-slider-thumb,
+.noise-range:active::-webkit-slider-thumb { transform: scale(1.25); }
+#volume::-moz-range-track,
+.noise-range::-moz-range-track {
   height: 4px;
   border-radius: 99px;
   background: var(--surface-3);
 }
-#volume::-moz-range-thumb {
+#volume::-moz-range-thumb,
+.noise-range::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border: 0;
@@ -1841,6 +1974,11 @@ kbd {
   .deck__side { flex-direction: row; align-items: center; justify-content: space-between; }
 }
 
+/* Кнопка шума добавляет ширины: на узком десктопе убираем формат потока. */
+@media (min-width: 600px) and (max-width: 719px) {
+  .player__format { display: none; }
+}
+
 @media (max-width: 599px) {
   main { padding-bottom: 170px; }
 
@@ -1934,7 +2072,10 @@ kbd {
   .player__eq { display: none; }
   .player__controls { grid-area: controls; justify-self: center; gap: 8px; }
   .player__side { grid-area: side; justify-self: end; gap: 4px; }
-  #volume { width: 64px; }
+  .player__side .iconbtn { width: 34px; height: 34px; }
+  .player__side .sleepbtn { width: auto; min-width: 34px; padding: 0 6px; gap: 4px; }
+  #volume { width: 52px; }
+  .noise-pop { right: 12px; bottom: calc(100% + 10px); }
   .player__format, .player__zen { display: none; }
   #playerLogo,
   .player__fallback { width: 40px; height: 40px; }
@@ -1943,6 +2084,10 @@ kbd {
   .footer { padding-bottom: 190px; }
 
   .zen__shell { padding: 16px 18px 22px; }
+}
+
+@media (max-width: 399px) {
+  #volume { width: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

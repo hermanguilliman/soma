@@ -46,6 +46,7 @@ const CACHE_KEY = "soma.streams.v1";
 const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const KIND_KEY = "soma.kind";
 const VOLUME_KEY = "soma.volume";
+const NOISE_KEY = "soma.noise.v1";
 const FAVORITES_KEY = "soma.favorites.v1";
 const CONCURRENCY = 6;
 const NOW_PLAYING_INTERVAL = 20_000;
@@ -175,6 +176,12 @@ const state = {
     now: null, // { current, recent } or { icy }
     airSeconds: 0,
     userVolume: 0.8,
+    noise: {
+        active: false,
+        type: "pink", // pink | brown | white | surf
+        volume: 0.35,
+        tone: 0.65,
+    },
     sleepTotalMin: 0,
     sleepRemaining: 0,
 };
@@ -265,6 +272,14 @@ const el = {
         fav: $("playerFav"),
         sleepBtn: $("sleepBtn"),
         sleepLabel: $("sleepLabel"),
+        noiseBtn: $("noiseBtn"),
+        noisePopover: $("noisePopover"),
+        noiseModes: $("noiseModes"),
+        noiseBadge: $("noiseBadge"),
+        noiseVolume: $("noiseVolume"),
+        noiseVolumeVal: $("noiseVolumeVal"),
+        noiseTone: $("noiseTone"),
+        noiseToneVal: $("noiseToneVal"),
         zen: $("playerZen"),
     },
     zen: {
@@ -1719,9 +1734,10 @@ const scopeState = {
     deckPeaks: new Float32Array(20),
     zenBars: new Float32Array(32),
     zenPeaks: new Float32Array(32),
+    spectrum: new Float32Array(32),
 };
 
-function drawScopeCanvas(canvas, bars, peaks, dt, mode, vol) {
+function drawScopeCanvas(canvas, bars, peaks, dt, mode, vol, spectrum) {
     if (!canvas) return false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = canvas.clientWidth || Number(canvas.getAttribute("width")) || 160;
@@ -1765,6 +1781,12 @@ function drawScopeCanvas(canvas, bars, peaks, dt, mode, vol) {
             const dist = Math.abs(i - scan);
             target = Math.max(0.08, 0.72 * Math.exp(-dist * dist * 0.25));
             moving = true;
+        } else if (mode === "noise") {
+            const index = spectrum?.length
+                ? Math.min(spectrum.length - 1, Math.floor((i / n) * spectrum.length))
+                : 0;
+            target = Math.max(0.08, spectrum ? spectrum[index] : 0);
+            moving = true;
         }
 
         const speed = target > bars[i] ? 16 : 6.5;
@@ -1802,16 +1824,43 @@ function tickScopes(now) {
     const dt = scopeState.lastTs ? Math.min(0.05, (now - scopeState.lastTs) / 1000) : 0.016;
     scopeState.lastTs = now;
 
+    const noiseSolo =
+        state.noise.active &&
+        !reducedMotion() &&
+        state.streamStatus !== "live" &&
+        state.streamStatus !== "buffering";
     const mode = reducedMotion()
         ? state.playing
             ? "paused"
             : "idle"
-        : state.streamStatus;
+        : noiseSolo
+          ? "noise"
+          : state.streamStatus;
     const vol = state.userVolume;
+    const spectrum =
+        noiseSolo && window.NoiseEngine
+            ? window.NoiseEngine.getSpectrum(scopeState.spectrum)
+            : null;
 
-    const m1 = drawScopeCanvas(el.deck.scope, scopeState.deckBars, scopeState.deckPeaks, dt, mode, vol);
+    const m1 = drawScopeCanvas(
+        el.deck.scope,
+        scopeState.deckBars,
+        scopeState.deckPeaks,
+        dt,
+        mode,
+        vol,
+        spectrum,
+    );
     const m2 = el.zen.dialog.open
-        ? drawScopeCanvas(el.zen.scope, scopeState.zenBars, scopeState.zenPeaks, dt, mode, vol)
+        ? drawScopeCanvas(
+              el.zen.scope,
+              scopeState.zenBars,
+              scopeState.zenPeaks,
+              dt,
+              mode,
+              vol,
+              spectrum,
+          )
         : false;
 
     if ((m1 || m2) && !reducedMotion()) {
@@ -1830,19 +1879,24 @@ function wakeScopes() {
 
 /* --------------------------------------- deck, zen, sleep --- */
 
+function streamStatusLabel() {
+    if (state.noise.active && !state.currentId) return "ЭФИРНЫЙ ФОН";
+    const next = state.streamStatus;
+    return next === "live"
+        ? "В ЭФИРЕ"
+        : next === "buffering"
+          ? "ПОДКЛЮЧЕНИЕ"
+          : next === "paused"
+            ? "ПАУЗА"
+            : "ОЖИДАНИЕ";
+}
+
 function setStreamStatus(next) {
     state.streamStatus = next;
     document.body.dataset.stream = next;
-    const label =
-        next === "live"
-            ? "В ЭФИРЕ"
-            : next === "buffering"
-              ? "ПОДКЛЮЧЕНИЕ"
-              : next === "paused"
-                ? "ПАУЗА"
-                : "ОЖИДАНИЕ";
-    if (el.deck.status) el.deck.status.textContent = label;
-    if (el.zen.status) el.zen.status.textContent = label;
+    const shown = streamStatusLabel();
+    if (el.deck.status) el.deck.status.textContent = shown;
+    if (el.zen.status) el.zen.status.textContent = shown;
     wakeScopes();
 }
 
@@ -1871,12 +1925,19 @@ function syncDeckAndZen() {
     el.deck.share.hidden = !channel;
     el.deck.zen.hidden = !channel;
     el.player.zen.disabled = !channel;
+    document.body.classList.toggle("is-noise-solo", state.noise.active && !channel);
 
     if (!channel) {
         paintLogoPair(el.deck.logo, el.deck.fallback, "");
         el.deck.title.textContent = "Приёмник готов к работе";
         el.deck.desc.textContent =
             "Выберите станцию из каталога ниже или поймайте случайную волну";
+        el.deck.status.textContent = streamStatusLabel();
+        if (state.noise.active) {
+            el.deck.title.textContent = NOISE_LABELS[state.noise.type];
+            el.deck.desc.textContent =
+                "Автономный режим · можно сочетать с любой станцией";
+        }
         el.deck.trackRow.hidden = true;
         el.deck.recent.hidden = true;
         return;
@@ -1953,6 +2014,7 @@ function cycleSleepTimer() {
 
     if (nextMin === 0) {
         el.audio.volume = state.userVolume;
+        syncNoiseGain();
         el.player.sleepBtn.setAttribute("aria-pressed", "false");
         el.player.sleepLabel.hidden = true;
         toast("Таймер сна отключён");
@@ -1980,18 +2042,145 @@ setInterval(() => {
 
         if (state.sleepRemaining <= 10 && state.sleepRemaining > 0) {
             el.audio.volume = Math.max(0, state.userVolume * (state.sleepRemaining / 10));
+            syncNoiseGain();
         }
 
         if (state.sleepRemaining <= 0) {
             state.sleepTotalMin = 0;
             el.audio.pause();
+            stopNoise();
             el.audio.volume = state.userVolume;
+            syncNoiseGain();
             el.player.sleepBtn.setAttribute("aria-pressed", "false");
             el.player.sleepLabel.hidden = true;
             toast("Таймер сна завершён");
         }
     }
 }, 1000);
+
+/* -------------------------------------------- эфирный фон --- */
+
+const NOISE_LABELS = {
+    pink: "Розовый шум",
+    brown: "Коричневый шум",
+    white: "Белый шум",
+    surf: "Прибой",
+};
+
+function noiseToneText(tone) {
+    const freq = 220 * Math.pow(12000 / 220, Math.min(1, Math.max(0, tone)));
+    return freq >= 1000 ? `${(freq / 1000).toFixed(1)} кГц` : `${Math.round(freq)} Гц`;
+}
+
+function loadNoisePrefs() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(NOISE_KEY) || "null");
+        if (!raw || typeof raw !== "object") return;
+        if (NOISE_LABELS[raw.type]) state.noise.type = raw.type;
+        if (Number.isFinite(raw.volume)) {
+            state.noise.volume = Math.min(1, Math.max(0, raw.volume));
+        }
+        if (Number.isFinite(raw.tone)) {
+            state.noise.tone = Math.min(1, Math.max(0, raw.tone));
+        }
+    } catch {
+        /* ignore */
+    }
+}
+
+function saveNoisePrefs() {
+    try {
+        localStorage.setItem(
+            NOISE_KEY,
+            JSON.stringify({
+                type: state.noise.type,
+                volume: state.noise.volume,
+                tone: state.noise.tone,
+            }),
+        );
+    } catch {
+        /* ignore */
+    }
+}
+
+function noiseMasterFactor() {
+    return el.audio.muted ? 0 : Math.min(1, Math.max(0, el.audio.volume));
+}
+
+function syncNoiseGain() {
+    const engine = window.NoiseEngine;
+    if (!engine) return;
+    engine.setVolume(state.noise.volume);
+    engine.setMaster(noiseMasterFactor());
+    engine.setTone(state.noise.tone);
+}
+
+function syncNoiseUi() {
+    const active = state.noise.active;
+    el.player.noiseBtn.setAttribute("aria-pressed", String(active));
+    el.player.noiseBadge.textContent = active ? "АКТИВЕН" : "ВЫКЛ";
+    el.player.noiseBadge.classList.toggle("is-on", active);
+    for (const btn of el.player.noiseModes.querySelectorAll("button[data-noise]")) {
+        const mode = btn.dataset.noise;
+        const on = mode === "off" ? !active : active && mode === state.noise.type;
+        btn.setAttribute("aria-pressed", String(on));
+    }
+    el.player.noiseVolume.value = String(Math.round(state.noise.volume * 100));
+    el.player.noiseVolumeVal.textContent = `${Math.round(state.noise.volume * 100)}%`;
+    el.player.noiseTone.value = String(Math.round(state.noise.tone * 100));
+    el.player.noiseToneVal.textContent = noiseToneText(state.noise.tone);
+    document.body.classList.toggle("is-noise", active);
+}
+
+function setNoisePopover(open) {
+    el.player.noisePopover.hidden = !open;
+    el.player.noiseBtn.setAttribute("aria-expanded", String(open));
+}
+
+function startNoise(kind = state.noise.type) {
+    const nextType = NOISE_LABELS[kind] ? kind : "pink";
+    const engine = window.NoiseEngine;
+    if (!engine || !engine.start(nextType)) {
+        toast("Генератор шума недоступен в этом браузере", true);
+        return;
+    }
+    state.noise.type = nextType;
+    state.noise.active = true;
+    if (state.noise.volume <= 0) state.noise.volume = 0.35;
+    syncNoiseGain();
+    syncNoiseUi();
+    syncDeckAndZen();
+    wakeScopes();
+    saveNoisePrefs();
+}
+
+function stopNoise() {
+    window.NoiseEngine?.stop();
+    state.noise.active = false;
+    syncNoiseUi();
+    syncDeckAndZen();
+    wakeScopes();
+}
+
+function setNoiseMode(mode) {
+    if (mode === "off") {
+        if (state.noise.active) stopNoise();
+        return;
+    }
+    startNoise(mode);
+}
+
+function toggleNoise() {
+    if (state.noise.active) {
+        stopNoise();
+        toast("Эфирный фон выключен");
+        return;
+    }
+    startNoise(state.noise.type);
+    if (state.noise.active) {
+        toast(`Эфирный фон: ${NOISE_LABELS[state.noise.type]}`);
+    }
+}
 
 /* ------------------------------------------------ player --- */
 
@@ -2294,6 +2483,7 @@ function syncMuteUi() {
     const label = muted ? "Включить звук" : "Выключить звук";
     el.player.mute.setAttribute("aria-label", label);
     el.player.mute.setAttribute("title", label);
+    syncNoiseGain();
 }
 
 function currentTrackText() {
@@ -2654,6 +2844,31 @@ function bindEvents() {
         if (state.currentId) toggleFavorite(state.currentId);
     });
     el.player.sleepBtn.addEventListener("click", cycleSleepTimer);
+    el.player.noiseBtn.addEventListener("click", () => {
+        setNoisePopover(el.player.noisePopover.hidden);
+    });
+    el.player.noiseModes.addEventListener("click", (event) => {
+        const btn = event.target.closest("button[data-noise]");
+        if (btn) setNoiseMode(btn.dataset.noise);
+    });
+    el.player.noiseVolume.addEventListener("input", () => {
+        state.noise.volume = Math.min(
+            1,
+            Math.max(0, Number(el.player.noiseVolume.value) / 100),
+        );
+        syncNoiseUi();
+        syncNoiseGain();
+        saveNoisePrefs();
+    });
+    el.player.noiseTone.addEventListener("input", () => {
+        state.noise.tone = Math.min(
+            1,
+            Math.max(0, Number(el.player.noiseTone.value) / 100),
+        );
+        syncNoiseUi();
+        syncNoiseGain();
+        saveNoisePrefs();
+    });
     el.player.zen.addEventListener("click", openZen);
     el.player.now.addEventListener("click", () => {
         const t = currentTrackText();
@@ -2783,9 +2998,27 @@ function bindEvents() {
         syncMuteUi();
     });
 
+    document.addEventListener("click", (event) => {
+        if (el.player.noisePopover.hidden) return;
+        if (
+            event.target instanceof Element &&
+            event.target.closest("#noisePopover, #noiseBtn")
+        ) {
+            return;
+        }
+        setNoisePopover(false);
+    });
+
     // global hotkeys
     document.addEventListener("keydown", (event) => {
         if (el.station.dialog.open) return;
+
+        if (event.key === "Escape" && !el.player.noisePopover.hidden) {
+            event.preventDefault();
+            setNoisePopover(false);
+            el.player.noiseBtn.focus();
+            return;
+        }
 
         if (
             event.key === "Escape" &&
@@ -2814,6 +3047,12 @@ function bindEvents() {
         if (event.code === "KeyR" && !event.metaKey && !event.ctrlKey && !event.altKey) {
             event.preventDefault();
             tuneRandom();
+            return;
+        }
+
+        if (event.code === "KeyN" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+            event.preventDefault();
+            toggleNoise();
             return;
         }
 
@@ -2893,6 +3132,10 @@ function init() {
     el.player.volume.value = String(Math.round(volume * 100));
     el.audio.muted = volume === 0;
     syncMuteUi();
+
+    loadNoisePrefs();
+    syncNoiseGain();
+    syncNoiseUi();
 
     loadCache();
     loadFavorites();

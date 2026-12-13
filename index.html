@@ -356,6 +356,7 @@
       <span class="hotkeys-bar__item"><kbd>←</kbd><kbd>→</kbd> станция</span>
       <span class="hotkeys-bar__item"><kbd>R</kbd> случайная</span>
       <span class="hotkeys-bar__item"><kbd>Z</kbd> приёмник</span>
+      <span class="hotkeys-bar__item"><kbd>N</kbd> шум</span>
       <span class="hotkeys-bar__item"><kbd>Esc</kbd> сброс</span>
     </div>
   </main>
@@ -427,6 +428,13 @@
         </svg>
         <span class="sleepbtn__time" id="sleepLabel" hidden></span>
       </button>
+      <button type="button" class="iconbtn noisebtn" id="noiseBtn" aria-label="Фоновый шум" aria-pressed="false"
+        aria-expanded="false" aria-controls="noisePopover" title="Фоновый шум (N)">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 6v4M5.5 3.5v9M8.5 5v6M11.5 2.5v11M14.5 6.5v3" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      </button>
       <button type="button" class="iconbtn" id="mute" aria-label="Выключить звук">
         <svg class="i-vol" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M2 6h2.5L8 3v10L4.5 10H2z" />
@@ -452,6 +460,31 @@
             stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
+    </div>
+
+    <div class="noise-pop" id="noisePopover" role="group" aria-label="Эфирный фон" hidden>
+      <div class="noise-pop__head">
+        <span class="noise-pop__title">ЭФИРНЫЙ ФОН</span>
+        <span class="noise-pop__badge" id="noiseBadge">ВЫКЛ</span>
+      </div>
+      <div class="noise-pop__modes" id="noiseModes" role="group" aria-label="Тип шума">
+        <button type="button" data-noise="off" aria-pressed="true">Выкл</button>
+        <button type="button" data-noise="pink" aria-pressed="false">Розовый</button>
+        <button type="button" data-noise="brown" aria-pressed="false">Коричневый</button>
+        <button type="button" data-noise="white" aria-pressed="false">Белый</button>
+        <button type="button" data-noise="surf" aria-pressed="false">Прибой</button>
+      </div>
+      <div class="noise-pop__row">
+        <label class="noise-pop__label" for="noiseVolume">Громкость</label>
+        <input type="range" class="noise-range" id="noiseVolume" min="0" max="100" value="35">
+        <output class="noise-pop__val" id="noiseVolumeVal" for="noiseVolume">35%</output>
+      </div>
+      <div class="noise-pop__row">
+        <label class="noise-pop__label" for="noiseTone">Тембр</label>
+        <input type="range" class="noise-range" id="noiseTone" min="0" max="100" value="65">
+        <output class="noise-pop__val" id="noiseToneVal" for="noiseTone">3.0 кГц</output>
+      </div>
+      <p class="noise-pop__hint">Звучит отдельно или поверх радио · гаснет по таймеру сна</p>
     </div>
   </div>
 
@@ -552,6 +585,7 @@
 
   <audio id="audio" preload="none"></audio>
 
+  <script src="assets/noise.js" defer></script>
   <script src="assets/app.js" defer></script>
 
 </body>
