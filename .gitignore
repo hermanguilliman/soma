@@ -2,6 +2,9 @@
 proxy/.wrangler/
 .wrangler/
 
+# Snapshot dry-run output
+.tmp/
+
 # Node
 node_modules/
 npm-debug.log*

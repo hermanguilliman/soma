@@ -6,6 +6,12 @@
   "observability": {
     "enabled": true
   },
+  "kv_namespaces": [
+    {
+      "binding": "RB_KV",
+      "id": "9983922ea9754155a7c0ab2560337d4a"
+    }
+  ],
   "routes": [
     {
       "pattern": "radio-api.guilliman.ru",

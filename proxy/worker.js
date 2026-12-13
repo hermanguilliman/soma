@@ -1,12 +1,19 @@
 const UPSTREAMS = [
+  'https://de1.api.radio-browser.info',
   'https://all.api.radio-browser.info',
   'https://de2.api.radio-browser.info',
   'https://fi1.api.radio-browser.info',
 ];
 const ALLOWED_PREFIX = '/json/';
 const ICY_PREFIX = '/icy';
-const CACHE_TTL = 300; // seconds
-const UPSTREAM_TIMEOUT = 3500; // ms
+const SNAPSHOT_KEYS = {
+  '/snapshot/rb-top.json': 'rb-top-v1',
+  '/snapshot/rb-facets.json': 'rb-facets-v1',
+};
+const SNAPSHOT_TTL = 900; // seconds
+const CACHE_TTL = 300; // seconds (upstream cf cache)
+const UPSTREAM_TIMEOUT = 4500; // ms
+const HEDGE_DELAY = 900; // ms before starting the next mirror
 const ICY_TIMEOUT = 6000; // ms
 const ICY_MAX_BYTES = 512 * 1024;
 const CONTACT = 'https://radio.guilliman.ru';
@@ -27,11 +34,16 @@ const DEFAULT_ALLOWED_ORIGINS = [
 ];
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const isSnapshot = Object.hasOwn(SNAPSHOT_KEYS, url.pathname);
 
-    // Если запрос не к API прокси, отдаём статику (если подключён ASSETS binding)
-    if (url.pathname !== ICY_PREFIX && !url.pathname.startsWith(ALLOWED_PREFIX)) {
+    // Всё, что не API и не снимок, отдаём статике (если подключён ASSETS binding)
+    if (
+      url.pathname !== ICY_PREFIX &&
+      !url.pathname.startsWith(ALLOWED_PREFIX) &&
+      !isSnapshot
+    ) {
       if (env?.ASSETS) {
         return env.ASSETS.fetch(request);
       }
@@ -41,7 +53,7 @@ export default {
     const allowed = allowedOrigins(env);
     const caller = requestOrigin(request, url);
 
-    // Разрешаем запросы со своего же домена и из списка разрешённых origin
+    // Проверяем, что запрос со своего сайта, а не списочный перебор origin
     if (!caller || (!allowed.includes(caller) && caller !== url.origin)) {
       return json({ error: 'forbidden origin' }, 403, allowed[0] ?? '*');
     }
@@ -57,6 +69,21 @@ export default {
       return handleIcy(url, caller);
     }
 
+    if (isSnapshot) {
+      return handleSnapshot(url, env, ctx, caller);
+    }
+
+    const cacheable =
+      !url.pathname.startsWith('/json/url/') && typeof caches !== 'undefined';
+    const cache = cacheable ? caches.default : null;
+    const cacheKey = cacheable ? originCacheKey(url, caller) : null;
+    const ttl = liveCacheTtl(url.pathname);
+
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) return hit;
+    }
+
     let result;
     try {
       result = await fetchUpstream(url.pathname + url.search);
@@ -65,48 +92,178 @@ export default {
     }
 
     const headers = new Headers(corsHeaders(caller));
-    headers.set('Content-Type', result.contentType || 'application/json; charset=utf-8');
-    headers.set('Cache-Control', `public, max-age=${CACHE_TTL}, stale-while-revalidate=86400`);
+    headers.set(
+      'Content-Type',
+      result.contentType || 'application/json; charset=utf-8',
+    );
+    headers.set(
+      'Cache-Control',
+      `public, max-age=${ttl}, stale-while-revalidate=86400`,
+    );
     headers.set('X-Proxy', 'radio-browser');
 
-    return new Response(result.body, { status: result.status, headers });
+    const response = new Response(result.body, {
+      status: result.status,
+      headers,
+    });
+
+    if (cache && result.status === 200) {
+      ctx?.waitUntil?.(cache.put(cacheKey, response.clone()).catch(() => {}));
+    }
+
+    return response;
   },
 };
 
+/* ------------------------------------------------ snapshot --- */
+
+async function handleSnapshot(url, env, ctx, caller) {
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const cacheKey = originCacheKey(url, caller);
+
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit;
+  }
+
+  const kv = env?.RB_KV;
+  if (!kv) {
+    return json(
+      { error: 'snapshot not found' },
+      404,
+      caller,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
+  let value;
+  try {
+    value = await kv.get(SNAPSHOT_KEYS[url.pathname]);
+  } catch {
+    value = null;
+  }
+  if (!value) {
+    return json(
+      { error: 'snapshot not found' },
+      404,
+      caller,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
+  const headers = new Headers(corsHeaders(caller));
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  headers.set(
+    'Cache-Control',
+    `public, max-age=${SNAPSHOT_TTL}, stale-while-revalidate=86400`,
+  );
+  headers.set('X-Proxy', 'snapshot-kv');
+
+  const response = new Response(value, { status: 200, headers });
+
+  if (cache) {
+    ctx?.waitUntil?.(cache.put(cacheKey, response.clone()).catch(() => {}));
+  }
+
+  return response;
+}
+
+/* ------------------------------------------------- upstream --- */
+
+function liveCacheTtl(pathname) {
+  if (pathname.startsWith('/json/stations')) return 1800;
+  if (
+    pathname.startsWith('/json/tags') ||
+    pathname.startsWith('/json/countries')
+  ) {
+    return 3600;
+  }
+  return 1800;
+}
+
+// Отдельный ключ кэша на каждый origin: ответ содержит CORS-заголовок с этим origin.
+function originCacheKey(url, caller) {
+  const key = new URL(url.toString());
+  key.searchParams.set('__origin', caller);
+  return new Request(key.toString(), { method: 'GET' });
+}
+
+// Hedged requests: первое зеркало стартует сразу, следующее — если за HEDGE_DELAY
+// успеха нет (и мгновенно при ошибке). Первый успешный ответ отменяет остальные.
 async function fetchUpstream(pathAndQuery) {
-  let lastError;
-  for (const base of UPSTREAMS) {
-    const target = new URL(pathAndQuery, base);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT);
-    try {
-      const response = await fetch(target, {
+  const controllers = [];
+  let finished = false;
+  let index = 0;
+  let failures = 0;
+  let hedgeTimer = 0;
+
+  return new Promise((resolve, reject) => {
+    const cancelOthers = () => {
+      clearTimeout(hedgeTimer);
+      for (const controller of controllers) controller.abort();
+    };
+
+    const scheduleNext = (delay) => {
+      if (finished || index >= UPSTREAMS.length) return;
+      clearTimeout(hedgeTimer);
+      hedgeTimer = setTimeout(launch, delay);
+    };
+
+    const fail = (error) => {
+      if (finished) return;
+      failures += 1;
+      if (failures >= UPSTREAMS.length) {
+        finished = true;
+        cancelOthers();
+        reject(error);
+        return;
+      }
+      scheduleNext(0);
+    };
+
+    const launch = () => {
+      if (finished || index >= UPSTREAMS.length) return;
+      const base = UPSTREAMS[index];
+      index += 1;
+
+      const controller = new AbortController();
+      controllers.push(controller);
+      const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT);
+
+      fetch(new URL(pathAndQuery, base), {
         headers: {
           Accept: 'application/json',
-          'User-Agent': `soma-guilliman-proxy/1.1 (+${CONTACT})`,
+          'User-Agent': `soma-guilliman-proxy/1.2 (+${CONTACT})`,
         },
         signal: controller.signal,
         cf: { cacheTtl: CACHE_TTL, cacheEverything: true },
-      });
+      })
+        .then(async (response) => {
+          // На 5xx или 429 пробуем следующие зеркала, чтобы не отдавать ошибку
+          if (response.status >= 500 || response.status === 429) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const body = await response.arrayBuffer();
+          clearTimeout(timer);
+          if (finished) return;
+          finished = true;
+          cancelOthers();
+          resolve({
+            body,
+            status: response.status,
+            contentType: response.headers.get('Content-Type'),
+          });
+        })
+        .catch((error) => {
+          clearTimeout(timer);
+          fail(error);
+        });
 
-      // На 5xx или 429 пробуем следующее зеркало, чтобы не кэшировать ошибку
-      if (response.status >= 500 || response.status === 429) {
-        throw new Error(`HTTP ${response.status}`);
-      }
+      scheduleNext(HEDGE_DELAY);
+    };
 
-      const body = await response.arrayBuffer();
-      clearTimeout(timer);
-      return {
-        body,
-        status: response.status,
-        contentType: response.headers.get('Content-Type'),
-      };
-    } catch (error) {
-      clearTimeout(timer);
-      lastError = error;
-    }
-  }
-  throw lastError ?? new Error('upstream unavailable');
+    launch();
+  });
 }
 
 function allowedOrigins(env) {
@@ -126,7 +283,7 @@ function requestOrigin(request, reqUrl) {
     } catch { /* ignore */ }
   }
 
-  // Для same-origin GET-запросов (браузер не шлёт Origin) и прямой проверки в браузере
+  // Для same-origin GET-запросов (браузер не шлёт Origin) считаем проверку пройденной
   const fetchSite = request.headers.get('Sec-Fetch-Site');
   if (fetchSite === 'same-origin' || fetchSite === 'none') {
     return reqUrl.origin;
@@ -145,10 +302,14 @@ function corsHeaders(origin) {
   };
 }
 
-function json(body, status, origin) {
+function json(body, status, origin, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders(origin), 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      ...corsHeaders(origin),
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    },
   });
 }
 
@@ -186,7 +347,7 @@ async function readIcy(target) {
       headers: {
         'Icy-MetaData': '1',
         Accept: '*/*',
-        'User-Agent': `soma-guilliman-proxy/1.1 (+${CONTACT})`,
+        'User-Agent': `soma-guilliman-proxy/1.2 (+${CONTACT})`,
       },
       signal: controller.signal,
       redirect: 'follow',

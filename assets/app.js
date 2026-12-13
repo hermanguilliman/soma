@@ -63,7 +63,7 @@ const RB_API_BUILTIN = [RB_API_PROXY, RB_API_OFFICIAL].filter(Boolean);
 const RB_API_MEMO_KEY = "soma.rb.endpoint.v4";
 const RB_API_MEMO_TTL_MS = 12 * 60 * 60 * 1000;
 const RB_API_TIMEOUT = 10_000;
-const RB_API_PROBE_TIMEOUT = 3000;
+const RB_SNAPSHOT_TIMEOUT = 10_000;
 
 const RB_PAGE_SIZE = 100;
 const RB_FACET_LIMIT = 80;
@@ -154,7 +154,17 @@ const state = {
     query: "",
     sort: { key: "listeners", dir: "desc" },
     limit: 0,
-    rb: { stations: [], key: "", facets: false, api: "" },
+    rb: {
+        stations: [],
+        key: "",
+        facets: false,
+        api: "",
+        snapshot: null,
+        snapshotLoaded: false,
+        snapshotAt: "",
+        snapshotPromise: null,
+        mode: "snapshot",
+    },
     favorites: [],
     rbTag: "",
     rbCountry: "",
@@ -748,29 +758,45 @@ function forgetRbBase() {
     }
 }
 
-async function probeRbEndpoint() {
-    if (state.rb.api) return;
-    for (const base of rbApiBases()) {
-        const timeout =
-            base === RB_API_OFFICIAL ? RB_API_PROBE_TIMEOUT : RB_API_TIMEOUT;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeout);
-        try {
-            const response = await fetch(`${base}/json/tags?limit=1`, {
+async function fetchRbSnapshot(name) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), RB_SNAPSHOT_TIMEOUT);
+    try {
+        const response = await fetch(
+            `${RB_API_PROXY}/snapshot/${name}.json`,
+            {
                 signal: controller.signal,
                 headers: { Accept: "application/json" },
-            });
-            if (!response.ok) continue;
-            await response.json();
-            state.rb.api = base;
-            rememberRbBase(base);
-            return;
-        } catch {
-            /* try next */
-        } finally {
-            clearTimeout(timer);
-        }
+            },
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json();
+    } finally {
+        clearTimeout(timer);
     }
+}
+
+async function loadRbSnapshot() {
+    const data = await fetchRbSnapshot("rb-top");
+    if (!Array.isArray(data?.stations) || data.stations.length === 0) {
+        throw new Error("пустой снимок");
+    }
+    state.rb.snapshot = data.stations
+        .map(normalizeRb)
+        .filter((station) => station.stream);
+    state.rb.snapshotLoaded = state.rb.snapshot.length > 0;
+    state.rb.snapshotAt = String(data.generatedAt || "");
+    return state.rb.snapshotLoaded;
+}
+
+function ensureRbSnapshot() {
+    if (state.rb.snapshotLoaded) return Promise.resolve(true);
+    if (state.rb.snapshotPromise) return state.rb.snapshotPromise;
+    state.rb.snapshotPromise = loadRbSnapshot().catch(() => false);
+    state.rb.snapshotPromise.finally(() => {
+        state.rb.snapshotPromise = null;
+    });
+    return state.rb.snapshotPromise;
 }
 
 async function rbFetchJson(path, options = {}) {
@@ -781,10 +807,12 @@ async function rbFetchJson(path, options = {}) {
 
     for (let i = 0; i < bases.length; i++) {
         const base = bases[i];
-        const tries = i === 0 ? attempts : 1;
+        const isProxy = base === RB_API_PROXY;
+        const attemptTimeout = isProxy ? Math.min(timeout, 8000) : timeout;
+        const tries = i === 0 ? Math.min(attempts, isProxy ? 2 : attempts) : 1;
         for (let attempt = 0; attempt < tries; attempt++) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), timeout);
+            const timer = setTimeout(() => controller.abort(), attemptTimeout);
             try {
                 const response = await fetch(`${base}${path}`, {
                     signal: controller.signal,
@@ -902,12 +930,14 @@ function normalizeRb(station) {
         lastPlaying: cleanTitle(details, 80),
         stream: station.url_resolved || station.url || "",
         country: station.country || "",
+        countrycode: String(station.countrycode || "").toUpperCase(),
         state: station.state || "",
         language: station.language || "",
         codec: station.codec || "",
         bitrate: Number.parseInt(station.bitrate, 10) || 0,
         homepage: station.homepage || "",
         url: station.url || "",
+        tagsList: tags.map((tag) => tag.toLowerCase()),
         clickcount: Number.parseInt(station.clickcount, 10) || 0,
         clicktrend: Number.parseInt(station.clicktrend, 10) || 0,
         checkedOk: station.lastcheckok === 1,
@@ -916,24 +946,52 @@ function normalizeRb(station) {
     };
 }
 
-async function loadRb() {
-    const key = rbKey();
-    const seq = ++rbRequestSeq;
-    state.loading = true;
-    state.error = null;
-    setStatus("Загрузка станций…", "is-busy");
-    el.errorBox.hidden = true;
-    el.grid.innerHTML = skeletons(8);
-    updateStats();
-    updateButtons();
+const rbHasFilters = () =>
+    Boolean(state.query.trim() || state.rbTag || state.rbCountry);
 
-    try {
-        await probeRbEndpoint();
-        try {
-            await loadRbFacets();
-        } catch {
-            /* pickers stay empty */
+function rbSnapshotMatches() {
+    const snapshot = state.rb.snapshot ?? [];
+    const query = state.query.trim().toLowerCase();
+    const tag = state.rbTag.trim().toLowerCase();
+    const country = state.rbCountry.trim().toUpperCase();
+    const out = [];
+
+    for (const channel of snapshot) {
+        if (country && channel.countrycode !== country) continue;
+        if (
+            tag &&
+            !channel.tagsList.some((item) => item === tag || item.includes(tag))
+        ) {
+            continue;
         }
+        if (query) {
+            const hay =
+                `${channel.title} ${channel.description} ${channel.country} ${channel.genre}`.toLowerCase();
+            if (!hay.includes(query)) continue;
+        }
+        out.push(channel);
+        if (out.length >= state.rbLimit) break;
+    }
+
+    return out;
+}
+
+function rbApplySnapshot() {
+    const list = rbSnapshotMatches();
+    state.rb.stations = list;
+    state.rb.mode = "snapshot";
+    state.rb.key = rbKey();
+    state.loading = false;
+    state.error = null;
+    el.errorBox.hidden = true;
+    render();
+    updateButtons();
+    return list;
+}
+
+async function rbLiveLoad(seq, key) {
+    state.rb.mode = "live";
+    try {
         const data = await rbFetchStations((partial) => {
             if (seq !== rbRequestSeq) return;
             state.rb.stations = partial
@@ -941,7 +999,7 @@ async function loadRb() {
                 .filter((station) => station.stream);
             render();
         });
-        if (seq !== rbRequestSeq) return;
+        if (seq !== rbRequestSeq || state.source !== "radiobrowser") return;
         state.rb.stations = data
             .map(normalizeRb)
             .filter((station) => station.stream);
@@ -964,6 +1022,61 @@ async function loadRb() {
     render();
     updateButtons();
     void consumePendingPlay();
+}
+
+// Живой запрос только если снимок недоступен или локальный фильтр дал 0 совпадений.
+const rbLiveSearch = debounce(() => {
+    if (state.source !== "radiobrowser") return;
+    if (!state.rb.snapshotLoaded && state.rb.snapshotPromise) return;
+    if (
+        state.rb.snapshotLoaded &&
+        (!rbHasFilters() || state.rb.stations.length > 0)
+    ) {
+        return;
+    }
+    const key = rbKey();
+    const seq = ++rbRequestSeq;
+    setStatus("Поиск по каталогу…", "is-busy");
+    void rbLiveLoad(seq, key);
+}, 450);
+
+function rbApplyLocalOrLoad() {
+    if (state.source !== "radiobrowser") return;
+    if (!state.rb.snapshotLoaded) {
+        void loadRb();
+        return;
+    }
+    if (!state.rb.facets) void loadRbFacets().catch(() => false);
+    ++rbRequestSeq;
+    const list = rbApplySnapshot();
+    if (list.length === 0 && rbHasFilters()) rbLiveSearch();
+}
+
+async function loadRb() {
+    const key = rbKey();
+    const seq = ++rbRequestSeq;
+    state.loading = true;
+    state.error = null;
+    setStatus("Загрузка станций…", "is-busy");
+    el.errorBox.hidden = true;
+    el.grid.innerHTML = skeletons(8);
+    updateStats();
+    updateButtons();
+
+    const facets = loadRbFacets().catch(() => false);
+    const snapshotOk = await ensureRbSnapshot();
+    if (seq !== rbRequestSeq || state.source !== "radiobrowser") return;
+
+    if (snapshotOk) {
+        const list = rbApplySnapshot();
+        if (list.length === 0 && rbHasFilters()) await rbLiveLoad(seq, key);
+        else void consumePendingPlay();
+        void facets;
+        return;
+    }
+
+    await rbLiveLoad(seq, key);
+    void facets;
 }
 
 async function loadRbFacets() {
@@ -989,26 +1102,48 @@ async function loadRbFacets() {
         /* ignore */
     }
 
-    const [tags, countries] = await Promise.all([
-        rbFetchJson(
-            `/json/tags?order=stationcount&reverse=true&limit=${RB_FACET_LIMIT}`,
-        ),
-        rbFetchJson(
-            `/json/countries?order=stationcount&reverse=true&limit=${RB_FACET_LIMIT}`,
-        ),
-    ]);
+    let tagList = [];
+    let countryList = [];
 
-    const tagList = Array.isArray(tags)
-        ? tags.map((tag) => tag.name).filter(Boolean)
-        : [];
-    const countryList = Array.isArray(countries)
-        ? countries
-              .map((country) => ({
-                  code: country.iso_3166_1 || "",
-                  name: country.name,
-              }))
-              .filter((country) => country.code)
-        : [];
+    try {
+        const snapshot = await fetchRbSnapshot("rb-facets");
+        if (Array.isArray(snapshot?.tags) && Array.isArray(snapshot?.countries)) {
+            tagList = snapshot.tags
+                .map((name) => String(name).trim())
+                .filter(Boolean);
+            countryList = snapshot.countries
+                .map((country) => ({
+                    code: String(country?.code || "").toUpperCase(),
+                    name: String(country?.name || "").trim(),
+                }))
+                .filter((country) => country.code && country.name);
+        }
+    } catch {
+        /* snapshot unavailable — use live facets */
+    }
+
+    if (tagList.length === 0) {
+        const [tags, countries] = await Promise.all([
+            rbFetchJson(
+                `/json/tags?order=stationcount&reverse=true&limit=${RB_FACET_LIMIT}`,
+            ),
+            rbFetchJson(
+                `/json/countries?order=stationcount&reverse=true&limit=${RB_FACET_LIMIT}`,
+            ),
+        ]);
+
+        tagList = Array.isArray(tags)
+            ? tags.map((tag) => tag.name).filter(Boolean)
+            : [];
+        countryList = Array.isArray(countries)
+            ? countries
+                  .map((country) => ({
+                      code: String(country.iso_3166_1 || "").toUpperCase(),
+                      name: country.name,
+                  }))
+                  .filter((country) => country.code)
+            : [];
+    }
 
     fillFacets(tagList, countryList);
     state.rb.facets = true;
@@ -1294,7 +1429,7 @@ function toggleVibe(btn) {
         el.rbTag.value = next;
         syncVibeChips();
         syncUrlAndTitle();
-        void loadRb();
+        rbApplyLocalOrLoad();
         return;
     }
     const word = btn.dataset.soma || btn.dataset.tag;
@@ -1355,6 +1490,11 @@ function selectSource(source) {
         render();
         updateButtons();
         resolveAll(state.favorites);
+        return;
+    }
+
+    if (state.rb.snapshotLoaded) {
+        rbApplyLocalOrLoad();
         return;
     }
 
@@ -1858,6 +1998,7 @@ setInterval(() => {
 const byId = (id) =>
     state.channels.find((ch) => ch.id === id) ??
     state.rb.stations.find((ch) => ch.id === id) ??
+    state.rb.snapshot?.find((ch) => ch.id === id) ??
     state.favorites.find((ch) => ch.id === id) ??
     null;
 
@@ -2385,16 +2526,16 @@ function bindEvents() {
         selectSource(input.value);
     });
 
-    const rbSearch = debounce(() => {
-        syncUrlAndTitle(true);
-        if (state.source === "radiobrowser") void loadRb();
-    }, 450);
-
     el.search.addEventListener("input", () => {
         state.query = el.search.value;
         syncVibeChips();
         if (state.source === "radiobrowser") {
-            rbSearch();
+            syncUrlAndTitle(true);
+            if (state.rb.snapshotLoaded) {
+                ++rbRequestSeq;
+                rbApplySnapshot();
+            }
+            rbLiveSearch();
             return;
         }
         syncUrlAndTitle(true);
@@ -2411,18 +2552,18 @@ function bindEvents() {
         state.rbTag = el.rbTag.value;
         syncVibeChips();
         syncUrlAndTitle();
-        void loadRb();
+        rbApplyLocalOrLoad();
     });
 
     el.rbCountry.addEventListener("change", () => {
         state.rbCountry = el.rbCountry.value;
         syncUrlAndTitle();
-        void loadRb();
+        rbApplyLocalOrLoad();
     });
 
     el.rbLimit.addEventListener("change", () => {
         state.rbLimit = Number.parseInt(el.rbLimit.value, 10) || 60;
-        void loadRb();
+        rbApplyLocalOrLoad();
     });
 
     el.tablehead.addEventListener("click", (event) => {

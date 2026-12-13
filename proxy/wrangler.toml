@@ -2,6 +2,13 @@ name = "radio-browser-proxy"
 main = "worker.js"
 compatibility_date = "2024-11-01"
 
+# Вспомогательный конфиг. Боевой деплой идёт из корня репозитория командой
+# `npx wrangler deploy` (см. ../wrangler.jsonc), где подключается KV binding RB_KV.
+# Чтобы этот конфиг не расходился с основным, его нужно синхронизировать вручную:
+# [[kv_namespaces]]
+# binding = "RB_KV"
+# id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
 # The worker only serves the site's own origins (see DEFAULT_ALLOWED_ORIGINS in
 # worker.js). Set ALLOWED_ORIGINS to replace that list (comma-separated):
 # [vars]
