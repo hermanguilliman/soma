@@ -484,7 +484,11 @@
         <input type="range" class="noise-range" id="noiseTone" min="0" max="100" value="65">
         <output class="noise-pop__val" id="noiseToneVal" for="noiseTone">3.0 кГц</output>
       </div>
-      <p class="noise-pop__hint">Звучит отдельно или поверх радио · гаснет по таймеру сна</p>
+      <div class="noise-pop__foot">
+        <p class="noise-pop__hint">Звучит отдельно или поверх радио · гаснет по таймеру сна</p>
+        <button type="button" class="noise-pop__reset" id="noiseReset"
+          aria-label="Сбросить громкость и тембр шума">Сброс</button>
+      </div>
     </div>
   </div>
 

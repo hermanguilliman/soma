@@ -1518,11 +1518,36 @@ body.is-muted #mute { color: var(--text); }
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+.noise-pop__foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
 .noise-pop__hint {
-  margin: 12px 0 0;
+  margin: 0;
   color: var(--dim);
   font-size: 11px;
   line-height: 1.5;
+}
+.noise-pop__reset {
+  flex: none;
+  margin-bottom: -2px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color var(--dur-fast), border-color var(--dur-fast), background var(--dur-fast);
+}
+.noise-pop__reset:hover {
+  border-color: rgba(255, 255, 255, .22);
+  background: rgba(255, 255, 255, .04);
+  color: var(--text);
 }
 
 .player__eq {

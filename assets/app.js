@@ -280,6 +280,7 @@ const el = {
         noiseVolumeVal: $("noiseVolumeVal"),
         noiseTone: $("noiseTone"),
         noiseToneVal: $("noiseToneVal"),
+        noiseReset: $("noiseReset"),
         zen: $("playerZen"),
     },
     zen: {
@@ -2868,6 +2869,14 @@ function bindEvents() {
         syncNoiseUi();
         syncNoiseGain();
         saveNoisePrefs();
+    });
+    el.player.noiseReset.addEventListener("click", () => {
+        state.noise.volume = 0.35;
+        state.noise.tone = 0.65;
+        syncNoiseUi();
+        syncNoiseGain();
+        saveNoisePrefs();
+        toast("Громкость и тембр шума сброшены");
     });
     el.player.zen.addEventListener("click", openZen);
     el.player.now.addEventListener("click", () => {
