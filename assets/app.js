@@ -48,6 +48,8 @@ const KIND_KEY = "soma.kind";
 const VOLUME_KEY = "soma.volume";
 const NOISE_KEY = "soma.noise.v1";
 const FAVORITES_KEY = "soma.favorites.v1";
+const HISTORY_KEY = "soma.history.v1";
+const HISTORY_LIMIT = 80;
 const CONCURRENCY = 6;
 const NOW_PLAYING_INTERVAL = 20_000;
 const ICY_INTERVAL = 30_000;
@@ -140,6 +142,28 @@ const SOURCES = {
             listeners: "рейтингу",
         },
     },
+    history: {
+        id: "history",
+        label: "История",
+        pageTitle: "История прослушивания",
+        file: "History.m3u8",
+        searchPlaceholder: "Поиск по истории (станция, жанр, трек)…",
+        nowPrefix: "",
+        listenersTitle: "рейтинг",
+        album: "Guilliman's Radio (radio.guilliman.ru)",
+        cols: {
+            title: "Станция",
+            genre: "Жанр",
+            now: "Прослушано",
+            listeners: "Рейтинг",
+        },
+        sortLabels: {
+            title: "станции",
+            genre: "жанру",
+            now: "времени прослушивания",
+            listeners: "рейтингу",
+        },
+    },
 };
 
 /* ------------------------------------------------- state --- */
@@ -167,6 +191,8 @@ const state = {
         mode: "snapshot",
     },
     favorites: [],
+    history: [],
+    lastNonHistorySort: null,
     rbTag: "",
     rbCountry: "",
     rbLimit: 60,
@@ -202,6 +228,8 @@ const el = {
     statusLine: $("statusLine"),
     somafmControls: $("somafmControls"),
     rbControls: $("rbControls"),
+    historyControls: $("historyControls"),
+    clearHistory: $("clearHistory"),
     kinds: $("kinds"),
     limit: $("limit"),
     rbFilters: $("rbFilters"),
@@ -312,6 +340,7 @@ let failedAttempts = 0;
 let rbRequestSeq = 0;
 let pendingPlayId = "";
 let activeSessionId = null;
+let historyRecordedId = null;
 let tuningTimer = 0;
 
 /* ------------------------------------------------ helpers --- */
@@ -588,7 +617,10 @@ function saveFavorites() {
 }
 
 const isFavorite = (id) => state.favorites.some((ch) => ch.id === id);
-const favoriteSnapshot = (channel) => ({ ...channel });
+const favoriteSnapshot = (channel) => {
+    const { playedAt, lastTrack, ...clean } = channel;
+    return clean;
+};
 
 function toggleFavorite(id) {
     const channel = byId(id);
@@ -628,6 +660,109 @@ function paintDetailFav(channel) {
     const isFav = isFavorite(channel.id);
     el.station.fav.setAttribute("aria-pressed", String(isFav));
     el.station.fav.textContent = isFav ? "В любимом" : "В любимое";
+}
+
+/* ---------------------------------------------- history --- */
+
+function loadHistory() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
+        state.history = Array.isArray(saved)
+            ? saved
+                  .filter(
+                      (ch) =>
+                          ch &&
+                          typeof ch.id === "string" &&
+                          (ch.source === "somafm" ||
+                              ch.source === "radiobrowser"),
+                  )
+                  .slice(0, HISTORY_LIMIT)
+            : [];
+    } catch {
+        state.history = [];
+    }
+}
+
+function saveHistory() {
+    try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history));
+    } catch {
+        /* ignore */
+    }
+}
+
+function fmtPlayedAt(ts) {
+    const value = Number(ts);
+    if (!Number.isFinite(value)) return "—";
+    const diff = Date.now() - value;
+    if (diff < 60_000) return "только что";
+    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} мин назад`;
+    const date = new Date(value);
+    const time = date.toLocaleTimeString("ru-RU", {
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startOfDay = new Date(value);
+    startOfDay.setHours(0, 0, 0, 0);
+    const days = Math.round((startOfToday - startOfDay) / 86_400_000);
+    if (days <= 0) return `сегодня, ${time}`;
+    if (days === 1) return `вчера, ${time}`;
+    const day = date.toLocaleDateString("ru-RU", {
+        day: "numeric",
+        month: "short",
+    });
+    return `${day}, ${time}`;
+}
+
+const historyNowText = (channel) => {
+    const when = fmtPlayedAt(channel.playedAt);
+    return channel.lastTrack ? `${when} · ${channel.lastTrack}` : when;
+};
+
+function recordHistory(channel) {
+    state.history = [
+        {
+            ...channel,
+            playedAt: Date.now(),
+            lastTrack:
+                cleanTitle(currentTrackText(), 200) || channel.lastTrack || "",
+        },
+        ...state.history.filter((ch) => ch.id !== channel.id),
+    ].slice(0, HISTORY_LIMIT);
+    saveHistory();
+    if (state.source === "history") {
+        render();
+        updatePlayButtons();
+    }
+}
+
+function updateHistoryTrack(id, track) {
+    const text = cleanTitle(track, 200);
+    const entry = state.history.find((ch) => ch.id === id);
+    if (!entry || !text || entry.lastTrack === text) return;
+    entry.lastTrack = text;
+    saveHistory();
+    if (state.source === "history") {
+        const line = historyNowText(entry);
+        const node = el.grid.querySelector(
+            `.card[data-id="${CSS.escape(id)}"] .card__now`,
+        );
+        if (node) {
+            node.textContent = line;
+            node.title = line;
+        }
+    }
+}
+
+function clearHistory() {
+    state.history = [];
+    historyRecordedId = null;
+    saveHistory();
+    render();
+    updatePlayButtons();
+    toast("История прослушивания очищена");
 }
 
 /* --------------------------------------------- fetching --- */
@@ -716,6 +851,7 @@ function parseChannels(doc) {
 const currentList = () => {
     if (state.source === "somafm") return state.channels;
     if (state.source === "favorites") return state.favorites;
+    if (state.source === "history") return state.history;
     return state.rb.stations;
 };
 
@@ -733,7 +869,9 @@ function streamReadyFor(channel) {
 }
 
 const viewResolvesStreams = () =>
-    state.source === "somafm" || state.source === "favorites";
+    state.source === "somafm" ||
+    state.source === "favorites" ||
+    state.source === "history";
 
 const rbKey = () =>
     `${state.query.trim().toLowerCase()}|${state.rbTag}|${state.rbCountry}|${state.rbLimit}`;
@@ -1220,6 +1358,10 @@ function reloadCurrent() {
         render();
         resolveAll(state.favorites);
         void consumePendingPlay();
+    } else if (state.source === "history") {
+        render();
+        resolveAll(state.history);
+        void consumePendingPlay();
     } else void loadChannels();
 }
 
@@ -1316,11 +1458,20 @@ const SORTERS = {
     genre: (a, b) =>
         a.genre.localeCompare(b.genre, "ru") ||
         a.title.localeCompare(b.title, "ru"),
-    now: (a, b) =>
-        String(a.lastPlaying ?? "").localeCompare(
-            String(b.lastPlaying ?? ""),
-            "ru",
-        ) || a.title.localeCompare(b.title, "ru"),
+    now: (a, b) => {
+        if (state.source === "history") {
+            return (
+                (a.playedAt || 0) - (b.playedAt || 0) ||
+                a.title.localeCompare(b.title, "ru")
+            );
+        }
+        return (
+            String(a.lastPlaying ?? "").localeCompare(
+                String(b.lastPlaying ?? ""),
+                "ru",
+            ) || a.title.localeCompare(b.title, "ru")
+        );
+    },
     listeners: (a, b) =>
         a.listeners - b.listeners || a.title.localeCompare(b.title, "ru"),
 };
@@ -1353,6 +1504,14 @@ function visibleChannels() {
                     .includes(query),
             );
         }
+    } else if (state.source === "history") {
+        if (query) {
+            list = list.filter((ch) =>
+                `${ch.title} ${ch.genre} ${ch.description} ${ch.lastTrack || ""}`
+                    .toLowerCase()
+                    .includes(query),
+            );
+        }
     }
 
     const { key, dir } = state.sort;
@@ -1363,7 +1522,8 @@ function visibleChannels() {
 
 const qualityStatText = () => {
     if (state.source === "somafm") return KINDS[state.kind].short;
-    if (state.source === "favorites") return "микс";
+    if (state.source === "favorites" || state.source === "history")
+        return "микс";
     return "онлайн";
 };
 
@@ -1377,13 +1537,19 @@ function render() {
     const isEmpty = list.length === 0 && !state.loading && !state.error;
     el.emptyBox.hidden = !isEmpty;
     if (isEmpty) {
-        const favEmpty = state.source === "favorites" && !state.query.trim();
-        el.emptyTitle.textContent = favEmpty
-            ? "В любимом пока пусто."
-            : "Ничего не найдено.";
-        el.emptyHint.textContent = favEmpty
-            ? "Отмечайте станции звёздочкой — они появятся здесь."
-            : "Измените запрос или сбросьте фильтры.";
+        const noQuery = !state.query.trim();
+        const historyEmpty = state.source === "history" && noQuery;
+        const favEmpty = state.source === "favorites" && noQuery;
+        el.emptyTitle.textContent = historyEmpty
+            ? "История прослушивания пуста."
+            : favEmpty
+              ? "В любимом пока пусто."
+              : "Ничего не найдено.";
+        el.emptyHint.textContent = historyEmpty
+            ? "Включайте станции — они будут автоматически сохраняться здесь."
+            : favEmpty
+              ? "Отмечайте станции звёздочкой — они появятся здесь."
+              : "Измените запрос или сбросьте фильтры.";
     }
     el.count.textContent = state.loading
         ? "загрузка…"
@@ -1469,6 +1635,7 @@ function applySourceChrome() {
     el.search.placeholder = meta.searchPlaceholder;
     el.somafmControls.hidden = state.source !== "somafm";
     el.rbControls.hidden = state.source !== "radiobrowser";
+    el.historyControls.hidden = state.source !== "history";
     el.rbFilters.hidden = state.source !== "radiobrowser";
 
     const input = el.sources.querySelector(`input[value="${state.source}"]`);
@@ -1487,6 +1654,16 @@ function applySourceChrome() {
 
 function selectSource(source) {
     if (!SOURCES[source] || state.source === source) return;
+    if (state.source === "history" && source !== "history") {
+        state.sort = state.lastNonHistorySort ?? {
+            key: "listeners",
+            dir: "desc",
+        };
+        state.lastNonHistorySort = null;
+    } else if (state.source !== "history" && source === "history") {
+        state.lastNonHistorySort = { ...state.sort };
+        state.sort = { key: "now", dir: "desc" };
+    }
     state.source = source;
     localStorage.setItem(SOURCE_KEY, source);
     state.error = null;
@@ -1513,6 +1690,14 @@ function selectSource(source) {
         return;
     }
 
+    if (source === "history") {
+        state.loading = false;
+        render();
+        updateButtons();
+        resolveAll(state.history);
+        return;
+    }
+
     if (state.rb.snapshotLoaded) {
         rbApplyLocalOrLoad();
         return;
@@ -1535,7 +1720,13 @@ function cardHtml(ch, index) {
     const logo = ch.image
         ? `<img class="card__logo" data-logo src="${esc(ch.image)}" alt="" width="56" height="56" loading="lazy" data-letter="${esc(ch.title.slice(0, 1))}">`
         : `<span class="card__initial" aria-hidden="true">${esc(ch.title.slice(0, 1))}</span>`;
-    const now = ch.lastPlaying ? esc(ch.lastPlaying) : "—";
+    const nowText =
+        state.source === "history"
+            ? historyNowText(ch)
+            : ch.lastPlaying
+              ? ch.lastPlaying
+              : "—";
+    const now = esc(nowText);
     const listeners = Number(ch.listeners || 0);
 
     const info =
@@ -1563,7 +1754,7 @@ function cardHtml(ch, index) {
           <h2 class="card__title">${esc(ch.title)}</h2>
         </div>
         <span class="card__genre" title="${esc(ch.description || ch.genre)}">${esc(ch.genre)}</span>
-        <span class="card__now">${now}</span>
+        <span class="card__now"${state.source === "history" ? ` title="${esc(nowText)}"` : ""}>${now}</span>
         <span class="card__listeners" title="${esc(meta.listenersTitle)}">${listeners}</span>
       </div>
     </div>`;
@@ -1695,6 +1886,7 @@ function updateButtons(listLength = visibleChannels().length) {
     if (el.deck.random) {
         el.deck.random.disabled = currentList().length === 0 && !state.loading;
     }
+    el.clearHistory.disabled = state.history.length === 0;
 }
 
 function updateStreamStat() {
@@ -1705,6 +1897,12 @@ function updateStreamStat() {
     if (state.source === "favorites") {
         const total = state.favorites.length;
         const ready = state.favorites.filter(streamReadyFor).length;
+        el.stats.streams.textContent = total ? `${ready}/${total}` : "—";
+        return;
+    }
+    if (state.source === "history") {
+        const total = state.history.length;
+        const ready = state.history.filter(streamReadyFor).length;
         el.stats.streams.textContent = total ? `${ready}/${total}` : "—";
         return;
     }
@@ -2203,6 +2401,7 @@ const byId = (id) =>
     state.rb.stations.find((ch) => ch.id === id) ??
     state.rb.snapshot?.find((ch) => ch.id === id) ??
     state.favorites.find((ch) => ch.id === id) ??
+    state.history.find((ch) => ch.id === id) ??
     null;
 
 async function ensureStream(channel) {
@@ -2292,6 +2491,8 @@ async function playChannel(id, { silentAutoplay = false } = {}) {
         togglePlayback();
         return;
     }
+
+    if (state.currentId !== id) historyRecordedId = null;
 
     if (activeSessionId !== id) {
         state.airSeconds = 0;
@@ -2567,6 +2768,7 @@ function refreshNowPlaying() {
                 if (title) {
                     state.now = { icy: title };
                     setPlayerNow(title);
+                    updateHistoryTrack(channel.id, title);
                 } else if (!state.now?.icy) {
                     setPlayerNow(fallback);
                 }
@@ -2600,6 +2802,7 @@ function refreshNowPlaying() {
             state.now = { current, recent };
             const line = `${current.artist} — ${current.title}`;
             setPlayerNow(line);
+            updateHistoryTrack(channel.id, line);
             syncDeckAndZen();
             updateMediaSession(channel);
             updateDocumentTitle();
@@ -2636,7 +2839,9 @@ function buildPlaylist(list) {
             ? `# Soma FM playlist: ${list.length} channels, ${kind.key} (${kind.label})`
             : state.source === "favorites"
               ? `# Guilliman's Radio favorites: ${list.length} stations`
-              : `# Guilliman's Radio playlist: ${list.length} stations`;
+              : state.source === "history"
+                ? `# Guilliman's Radio history: ${list.length} stations`
+                : `# Guilliman's Radio playlist: ${list.length} stations`;
     const lines = [
         "#EXTM3U",
         summary,
@@ -2831,6 +3036,7 @@ function bindEvents() {
     el.download.addEventListener("click", downloadPlaylist);
     el.copy.addEventListener("click", copyPlaylist);
     el.retry.addEventListener("click", reloadCurrent);
+    el.clearHistory.addEventListener("click", clearHistory);
 
     // deck events
     el.deck.random.addEventListener("click", tuneRandom);
@@ -2979,6 +3185,11 @@ function bindEvents() {
         setStreamStatus("live");
         updatePlayButtons();
         syncDeckAndZen();
+        const channel = state.currentId ? byId(state.currentId) : null;
+        if (channel && historyRecordedId !== channel.id) {
+            historyRecordedId = channel.id;
+            recordHistory(channel);
+        }
     });
     el.audio.addEventListener("pause", () => {
         state.playing = false;
@@ -3177,6 +3388,10 @@ function init() {
 
     loadCache();
     loadFavorites();
+    loadHistory();
+    if (state.source === "history") {
+        state.sort = { key: "now", dir: "desc" };
+    }
     bindEvents();
     setView(localStorage.getItem(VIEW_KEY) === "bento" ? "bento" : "list");
     setStreamStatus("idle");
@@ -3191,6 +3406,11 @@ function init() {
         state.loading = false;
         render();
         resolveAll(state.favorites);
+        void consumePendingPlay();
+    } else if (state.source === "history") {
+        state.loading = false;
+        render();
+        resolveAll(state.history);
         void consumePendingPlay();
     } else {
         void loadChannels();

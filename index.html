@@ -175,6 +175,10 @@
         <input type="radio" name="source" value="favorites">
         <span class="source__name">Избранное</span>
       </label>
+      <label class="source">
+        <input type="radio" name="source" value="history">
+        <span class="source__name">История</span>
+      </label>
     </fieldset>
 
     <section class="ctl" aria-label="Генератор плейлиста">
@@ -219,6 +223,10 @@
             <option value="200">Топ-200 станций</option>
           </select>
         </div>
+      </div>
+
+      <div class="ctl__group" id="historyControls" hidden>
+        <button type="button" class="btn btn--ghost" id="clearHistory" disabled>Очистить историю</button>
       </div>
 
       <div class="ctl__end">
