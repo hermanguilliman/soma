@@ -2313,7 +2313,11 @@ function saveNoisePrefs() {
 }
 
 function noiseMasterFactor() {
-    return el.audio.muted ? 0 : Math.min(1, Math.max(0, el.audio.volume));
+    // Фон не зависит от громкости радио; гаснет только в конце таймера сна.
+    if (state.sleepRemaining > 0 && state.sleepRemaining <= 10) {
+        return state.sleepRemaining / 10;
+    }
+    return 1;
 }
 
 function syncNoiseGain() {
@@ -2695,7 +2699,7 @@ function updatePlayButtons() {
 function syncMuteUi() {
     const muted = el.audio.muted;
     document.body.classList.toggle("is-muted", muted);
-    const label = muted ? "Включить звук" : "Выключить звук";
+    const label = muted ? "Включить звук радио" : "Выключить звук радио";
     el.player.mute.setAttribute("aria-label", label);
     el.player.mute.setAttribute("title", label);
     syncNoiseGain();
